@@ -1,8 +1,11 @@
 """Synthetic matched official settlement; no real racing data."""
 from datetime import timedelta
 import json
+from pathlib import Path
+import sys
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import settle_nar_paired_three_series_private as M
 import freeze_nar_paired_three_series_private as F
 from test_freeze_nar_paired_three_series_private import stage
