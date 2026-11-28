@@ -102,9 +102,9 @@ def _valid_ranks(finishes: dict) -> bool:
 
 def _model_final_outcomes(
     preoff_zip: bytes, final_zip: bytes, *,
-    day: date, races: tuple,
+    day: date, races: tuple, all_winner_payouts: bool = False,
 ) -> dict[str, dict]:
-    """Reject any incomplete or unusual race rather than cherry-pick ROI."""
+    """Validate the same official cohort; optionally retain every winner payout privately."""
     before = _daily_tables(preoff_zip, day, final=False)
     after = _daily_tables(final_zip, day, final=True)
     expected = {r.race_id: r for r in races}
@@ -186,11 +186,17 @@ def _model_final_outcomes(
         payouts = win_pays.get(rid, {})
         if not winners or set(payouts) != winners:
             raise PrivateNarSettlementHold("NAR_MODEL_OFFICIAL_WINNER_PAYOUT_MISMATCH")
-        selected = race.top3[0]
-        data[rid] = {
-            "finish_by_horse": finishes[rid],
-            "selected_top1_win_return_per_100_yen": payouts.get(selected, 0),
-        }
+        if all_winner_payouts:
+            data[rid] = {
+                "finish_by_horse": finishes[rid],
+                "official_win_payouts_per_100_yen": payouts,
+            }
+        else:
+            selected = race.top3[0]
+            data[rid] = {
+                "finish_by_horse": finishes[rid],
+                "selected_top1_win_return_per_100_yen": payouts.get(selected, 0),
+            }
     return data
 
 
