@@ -48,16 +48,18 @@ def _validate_receipt(r):
     return received, off
 
 
-def validate_hosted_run_receipt(run, job, log, *, run_id):
+def validate_hosted_run_receipt(run, job, log, *, run_id,
+                                workflow=_WORKFLOW, job_name=_JOB,
+                                schema=_SCHEMA, validator=_validate_receipt):
     """Check live API metadata and one exact timestamped receipt log record."""
     if (type(run_id) is not int or run_id < 1 or run.get("id") != run_id
             or run.get("repository", {}).get("full_name") != _REPO
             or run.get("head_repository", {}).get("full_name") != _REPO
-            or run.get("path") != _WORKFLOW or run.get("head_branch") != _BRANCH
+            or run.get("path") != workflow or run.get("head_branch") != _BRANCH
             or run.get("event") not in ("push", "workflow_dispatch")
             or run.get("status") != "completed" or run.get("conclusion") != "success"
             or run.get("run_attempt") != 1
-            or job.get("run_id") != run_id or job.get("name") != _JOB
+            or job.get("run_id") != run_id or job.get("name") != job_name
             or job.get("status") != "completed" or job.get("conclusion") != "success"
             or job.get("runner_group_name") != "GitHub Actions"
             or "ubuntu-latest" not in job.get("labels", [])
@@ -75,12 +77,12 @@ def validate_hosted_run_receipt(run, job, log, *, run_id):
             obj = json.loads(match[2])
         except ValueError:
             continue
-        if type(obj) is dict and obj.get("schema") == _SCHEMA:
+        if type(obj) is dict and obj.get("schema") == schema:
             records.append((_time(match[1]), obj))
     if len(records) != 1:
         raise ValueError("RECEIPT_LOG_MISSING_OR_AMBIGUOUS")
     logged, r = records[0]
-    received, off = _validate_receipt(r)
+    received, off = validator(r)
     if not (_time(run["created_at"]) <= _time(job["started_at"])
             <= received <= logged <= _time(job["completed_at"])
             and logged < off - timedelta(minutes=5)
@@ -108,7 +110,8 @@ def _api(endpoint):
                                    encoding="utf-8", timeout=30)
 
 
-def main():
+def main(*, workflow=_WORKFLOW, job_name=_JOB, schema=_SCHEMA,
+         validator=_validate_receipt):
     try:
         raw = os.environ["RECEIPT_RUN_ID"]
         if not re.fullmatch(r"[1-9][0-9]{0,19}", raw):
@@ -119,14 +122,15 @@ def main():
         jobs = json.loads(_api(f"{base}/runs/{run_id}/jobs?per_page=100"))
         if jobs["total_count"] != len(jobs["jobs"]):
             raise ValueError("RECEIPT_JOB_LIST_INCOMPLETE")
-        matches = [j for j in jobs["jobs"] if j.get("name") == _JOB]
+        matches = [j for j in jobs["jobs"] if j.get("name") == job_name]
         if len(matches) != 1:
             raise ValueError("RECEIPT_JOB_AMBIGUOUS")
         job = matches[0]
         if type(job.get("id")) is not int or job["id"] < 1:
             raise ValueError("RECEIPT_JOB_ID_INVALID")
         r = validate_hosted_run_receipt(run, job,
-                    _api(f"{base}/jobs/{job['id']}/logs"), run_id=run_id)
+                    _api(f"{base}/jobs/{job['id']}/logs"), run_id=run_id, workflow=workflow, job_name=job_name,
+                    schema=schema, validator=validator)
         print(json.dumps(r, sort_keys=True, separators=(",", ":")))
         return 0
     except Exception:
