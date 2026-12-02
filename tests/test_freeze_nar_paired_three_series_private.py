@@ -98,3 +98,45 @@ def test_inference_finishing_too_late_never_writes(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="TOO_LATE"):
         M.freeze(tmp_path, clock=lambda: next(stamps))
     assert not target.exists()
+
+
+@pytest.mark.parametrize("suffix,reason", [
+    ("reviewed_entries.csv", "PAIRED_PRIVATE_REVIEWED_ENTRIES_MISSING"),
+    ("reviewed_prior_history.csv", "PAIRED_PRIVATE_REVIEWED_HISTORY_MISSING"),
+    ("paired_review.json", "PAIRED_PRIVATE_REVIEW_MANIFEST_MISSING"),
+])
+def test_missing_inputs_produce_only_static_diagnostic(tmp_path, monkeypatch, suffix, reason):
+    target = stage(tmp_path, monkeypatch)
+    (tmp_path / "forward-model-inputs" / ("20261110_NAR_" + suffix)).unlink()
+    with pytest.raises(ValueError, match=reason) as caught:
+        M.freeze(tmp_path, clock=lambda: GEN)
+    assert M.hold_summary(caught.value)["staticReason"] == reason
+    assert not target.exists()
+
+
+def test_diagnostics_do_not_reveal_exception_content():
+    result = M.hold_summary(ValueError("private horse / path / secret"))
+    assert result["staticReason"] == "PAIRED_PRIVATE_UNCLASSIFIED_HOLD"
+    assert "secret" not in json.dumps(result)
+    assert not result["raw_source_uploaded"]
+
+
+def test_manual_inbox_import_is_reused_without_network(tmp_path, monkeypatch):
+    import import_nar_manual_daily_race_offline as importer
+    target = stage(tmp_path, monkeypatch)
+    capture = target.parent
+    source = capture / "20261110_20261110T000000Z_race.zip"
+    blob = source.read_bytes()
+    source.unlink()
+    source.with_name(source.name.replace("_race.zip", "_private_provenance.json")).unlink()
+    inbox = capture / "manual-race-inbox"
+    inbox.mkdir()
+    original = inbox / f"20261110_{int(OBS.timestamp())}_race.zip"
+    original.write_bytes(blob)
+    monkeypatch.setattr(importer, "_now_utc", lambda: OBS)
+    result = M.run_private(tmp_path, import_manual_if_needed=True, clock=lambda: GEN)
+    assert result["races"] == 2
+    assert target.exists()
+    assert original.read_bytes() == blob
+    assert verify_paired_commitment(json.loads(target.read_text(encoding="utf-8")),
+                                    result["blinded_digest"])
