@@ -18,17 +18,19 @@ from zipfile import ZipFile
 import pandas as pd
 
 from capture_nar_official_daily_preoff_once import _JST, _rows
-from freeze_nar_partial_catboost_daily_private import partial_preoff_features
+from freeze_nar_partial_catboost_daily_private import (
+    partial_preoff_features, prepare_manual_source_if_needed,
+)
 from horse_racing_predictions.nar_private_dual_model_loader import load_nar_private_dual_candidate
 from horse_racing_predictions.nar_paired_future_comparison import (
     compare_nar_future_rankings, seal_paired_comparison,
 )
 
 
-def _read(path, limit):
+def _read(path, limit, *, missing_reason="PAIRED_PRIVATE_INPUT_MISSING"):
     if (path.is_symlink() or not path.is_file()
             or not 0 < path.stat().st_size <= limit):
-        raise ValueError("PAIRED_PRIVATE_INPUT_MISSING")
+        raise ValueError(missing_reason)
     with path.open("rb") as stream:
         data = stream.read(limit + 1)
     if not 0 < len(data) <= limit:
@@ -36,9 +38,9 @@ def _read(path, limit):
     return data
 
 
-def _folder(path):
+def _folder(path, *, missing_reason="PAIRED_PRIVATE_DIRECTORY_MISSING"):
     if not path.is_dir() or path.is_symlink():
-        raise ValueError("PAIRED_PRIVATE_DIRECTORY_MISSING")
+        raise ValueError(missing_reason)
 
 
 def freeze(root: Path, *, clock=lambda: datetime.now(timezone.utc)):
@@ -51,19 +53,21 @@ def freeze(root: Path, *, clock=lambda: datetime.now(timezone.utc)):
     prefix = day.strftime("%Y%m%d")
     capture = root / "nar-prospective-captures"
     staged = root / "forward-model-inputs"
-    _folder(capture)
-    _folder(staged)
+    _folder(capture, missing_reason="PAIRED_PRIVATE_CAPTURE_DIRECTORY_MISSING")
+    _folder(staged, missing_reason="PAIRED_PRIVATE_REVIEW_DIRECTORY_MISSING")
     target = capture / f"{prefix}_NAR_paired_three_series_PRIVATE.json"
     if target.exists() or target.is_symlink():
         raise ValueError("PAIRED_PRIVATE_ALREADY_FROZEN")
     originals = list(capture.glob(f"{prefix}_????????T??????Z_race.zip"))
+    if not originals:
+        raise ValueError("PAIRED_PRIVATE_PREOFF_ZIP_MISSING")
     if len(originals) != 1:
         raise ValueError("PAIRED_PRIVATE_SINGLE_PREOFF_ZIP_REQUIRED")
     original = originals[0]
     blob = _read(original, 18_000_000)
     provenance = json.loads(_read(original.with_name(
         original.name.replace("_race.zip", "_private_provenance.json")
-    ), 100_000))
+    ), 100_000, missing_reason="PAIRED_PRIVATE_PROVENANCE_MISSING"))
     salt = bytes.fromhex(provenance["salt_hex_PRIVATE"])
     if (provenance["schema"] != "NAR.OfficialDailyPreoffCapture.v1"
             or len(salt) != 32 or not secrets.compare_digest(
@@ -78,14 +82,15 @@ def freeze(root: Path, *, clock=lambda: datetime.now(timezone.utc)):
         blob, race_day=day, captured_utc=observed)
     if now + timedelta(minutes=10) >= min(schedule.values()):
         raise ValueError("PAIRED_PRIVATE_TOO_LATE")
-    entries_bytes = _read(staged / f"{prefix}_NAR_reviewed_entries.csv", 10_000_000)
-    history_bytes = _read(staged / f"{prefix}_NAR_reviewed_prior_history.csv", 400_000_000)
+    entries_bytes = _read(staged / f"{prefix}_NAR_reviewed_entries.csv", 10_000_000, missing_reason="PAIRED_PRIVATE_REVIEWED_ENTRIES_MISSING")
+    history_bytes = _read(staged / f"{prefix}_NAR_reviewed_prior_history.csv", 400_000_000, missing_reason="PAIRED_PRIVATE_REVIEWED_HISTORY_MISSING")
     source_hashes = {
         "official_preoff_zip": sha256(blob).hexdigest(),
         "reviewed_entries": sha256(entries_bytes).hexdigest(),
         "reviewed_prior_history": sha256(history_bytes).hexdigest(),
     }
-    review = json.loads(_read(staged / f"{prefix}_NAR_paired_review.json", 100_000))
+    review = json.loads(_read(staged / f"{prefix}_NAR_paired_review.json", 100_000,
+                              missing_reason="PAIRED_PRIVATE_REVIEW_MANIFEST_MISSING"))
     if (review != {
         "schema": "NAR.PC2.PairedInputReview.v1",
         "race_day_jst": day.isoformat(),
@@ -115,8 +120,11 @@ def freeze(root: Path, *, clock=lambda: datetime.now(timezone.utc)):
                       for row in entries.itertuples(index=False)}
     if reviewed_names != official_names or len(entries) != len(official_names):
         raise ValueError("PAIRED_PRIVATE_HORSE_IDENTITY_MISMATCH")
-    loaded = load_nar_private_dual_candidate(
-        root / "nar-forward-models" / "2017-2021-fit-2022-tune-v1")
+    try:
+        loaded = load_nar_private_dual_candidate(
+            root / "nar-forward-models" / "2017-2021-fit-2022-tune-v1")
+    except Exception:
+        raise ValueError("PAIRED_PRIVATE_MODEL_NOT_READY") from None
     generated = clock()
     if generated < now:
         raise ValueError("PAIRED_PRIVATE_CLOCK_REVERSED")
@@ -146,16 +154,50 @@ def freeze(root: Path, *, clock=lambda: datetime.now(timezone.utc)):
             "raw_source_uploaded": False, "positive_ev_proven": False}
 
 
+# Exact allowlist only: no exception text, file names, rows or paths escape.
+_HOLD_CODES = frozenset({
+    "PAIRED_PRIVATE_CONTEXT", "PAIRED_PRIVATE_DIRECTORY_MISSING",
+    "PAIRED_PRIVATE_CAPTURE_DIRECTORY_MISSING", "PAIRED_PRIVATE_REVIEW_DIRECTORY_MISSING",
+    "PAIRED_PRIVATE_ALREADY_FROZEN", "PAIRED_PRIVATE_PREOFF_ZIP_MISSING",
+    "PAIRED_PRIVATE_SINGLE_PREOFF_ZIP_REQUIRED", "PAIRED_PRIVATE_PROVENANCE_MISSING",
+    "PAIRED_PRIVATE_SOURCE_HASH_MISMATCH", "PAIRED_PRIVATE_SOURCE_TIME",
+    "PAIRED_PRIVATE_TOO_LATE", "PAIRED_PRIVATE_REVIEWED_ENTRIES_MISSING",
+    "PAIRED_PRIVATE_REVIEWED_HISTORY_MISSING", "PAIRED_PRIVATE_REVIEW_MANIFEST_MISSING",
+    "PAIRED_PRIVATE_EXPLICIT_REVIEW_REQUIRED", "PAIRED_PRIVATE_HORSE_IDENTITY_MISMATCH",
+    "PAIRED_PRIVATE_MODEL_NOT_READY", "PAIRED_PRIVATE_CLOCK_REVERSED",
+    "PAIRED_PRIVATE_INPUT_MISSING", "PAIRED_PRIVATE_INPUT_SIZE",
+    "NAR_PARTIAL_MANUAL_SOURCE_AMBIGUOUS", "NAR_PARTIAL_MANUAL_INBOX_INVALID",
+    "NAR_PARTIAL_PRIVATE_CAPTURE_DIR_MISSING", "NAR_PARTIAL_PRIVATE_PC2_CONTEXT_INVALID",
+    "NAR_PAIRED_CAREER_TOTAL_OR_ROSTER_MISMATCH", "NAR_FULL_FORM_HISTORY_COVERAGE_MISMATCH",
+    "NAR_PREOFF_NOT_EARLY_ENOUGH",
+})
+
+
+def hold_summary(exc):
+    reason = str(exc) if isinstance(exc, ValueError) else ""
+    return {"schema": "NAR.PC2.PairedThreeSeriesFreezeSummary.v1",
+            "status": "HOLD_PAIRED_PRIVATE_INPUT_OR_CLOCK",
+            "staticReason": reason if reason in _HOLD_CODES else "PAIRED_PRIVATE_UNCLASSIFIED_HOLD",
+            "actual_bets": 0, "raw_source_uploaded": False,
+            "positive_ev_proven": False}
+
+
+def run_private(root, *, import_manual_if_needed=False, clock=lambda: datetime.now(timezone.utc)):
+    if import_manual_if_needed:
+        # Only the existing user-staged original; never a provider request.
+        prepare_manual_source_if_needed(root, now=clock())
+    return freeze(root, clock=clock)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private-root", type=Path, required=True)
+    parser.add_argument("--import-manual-if-needed", action="store_true")
     args = parser.parse_args()
     try:
-        result = freeze(args.private_root)
-    except Exception:
-        print(json.dumps({"status": "HOLD_PAIRED_PRIVATE_INPUT_OR_CLOCK",
-                          "actual_bets": 0, "raw_source_uploaded": False,
-                          "positive_ev_proven": False}))
+        result = run_private(args.private_root, import_manual_if_needed=args.import_manual_if_needed)
+    except Exception as exc:
+        print(json.dumps(hold_summary(exc), sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True))
     return 0
