@@ -49,8 +49,19 @@ jobs:
           }
           $env:PYTHONDONTWRITEBYTECODE = '1'
           $env:PYTHONPATH = Join-Path (Get-Location).Path 'src'
-          $raw = @(& $vpy -B .\scripts\freeze_nar_paired_three_series_private.py --private-root $private 2>&1)
+          $raw = @(& $vpy -B .\scripts\freeze_nar_paired_three_series_private.py --private-root $private --import-manual-if-needed 2>&1)
           if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
+            if ($raw.Count -eq 1) {
+              try {
+                $held = [string]$raw[0] | ConvertFrom-Json
+                $allowed = @('PAIRED_PRIVATE_CONTEXT','PAIRED_PRIVATE_DIRECTORY_MISSING','PAIRED_PRIVATE_CAPTURE_DIRECTORY_MISSING','PAIRED_PRIVATE_REVIEW_DIRECTORY_MISSING','PAIRED_PRIVATE_ALREADY_FROZEN','PAIRED_PRIVATE_PREOFF_ZIP_MISSING','PAIRED_PRIVATE_SINGLE_PREOFF_ZIP_REQUIRED','PAIRED_PRIVATE_PROVENANCE_MISSING','PAIRED_PRIVATE_SOURCE_HASH_MISMATCH','PAIRED_PRIVATE_SOURCE_TIME','PAIRED_PRIVATE_TOO_LATE','PAIRED_PRIVATE_REVIEWED_ENTRIES_MISSING','PAIRED_PRIVATE_REVIEWED_HISTORY_MISSING','PAIRED_PRIVATE_REVIEW_MANIFEST_MISSING','PAIRED_PRIVATE_EXPLICIT_REVIEW_REQUIRED','PAIRED_PRIVATE_HORSE_IDENTITY_MISMATCH','PAIRED_PRIVATE_MODEL_NOT_READY','PAIRED_PRIVATE_CLOCK_REVERSED','PAIRED_PRIVATE_INPUT_MISSING','PAIRED_PRIVATE_INPUT_SIZE','NAR_PARTIAL_MANUAL_SOURCE_AMBIGUOUS','NAR_PARTIAL_MANUAL_INBOX_INVALID','NAR_PARTIAL_PRIVATE_CAPTURE_DIR_MISSING','NAR_PARTIAL_PRIVATE_PC2_CONTEXT_INVALID','NAR_PAIRED_CAREER_TOTAL_OR_ROSTER_MISMATCH','NAR_FULL_FORM_HISTORY_COVERAGE_MISMATCH','NAR_PREOFF_NOT_EARLY_ENOUGH','PAIRED_PRIVATE_UNCLASSIFIED_HOLD')
+                if ($held.schema -ceq 'NAR.PC2.PairedThreeSeriesFreezeSummary.v1' -and
+                    $held.status -ceq 'HOLD_PAIRED_PRIVATE_INPUT_OR_CLOCK' -and
+                    $allowed -ccontains [string]$held.staticReason) {
+                  Write-Host ('PAIRED_PRIVATE_STATIC_HOLD=' + [string]$held.staticReason)
+                }
+              } catch { }
+            }
             Write-Host 'PAIRED_PRIVATE_SOURCE_OR_DEADLINE_HOLD'
             Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'ready=false'
             exit 0
