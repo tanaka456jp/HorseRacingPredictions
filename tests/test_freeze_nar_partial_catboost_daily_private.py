@@ -195,3 +195,39 @@ def test_manual_inbox_ambiguity_blocks_without_archiving(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="AMBIGUOUS"):
         M.prepare_manual_source_if_needed(tmp_path,now=OBS)
     assert not list(folder.glob("20261110_????????T??????Z_race.zip"))
+
+
+def test_missing_source_is_distinct_and_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("COMPUTERNAME", "DESKTOP-MVV1FD4")
+    (tmp_path / "nar-prospective-captures").mkdir()
+    with pytest.raises(ValueError, match="NAR_PARTIAL_PREOFF_SOURCE_MISSING") as exc:
+        M.freeze_private_from_saved_daily(tmp_path, generated_utc=GEN)
+    assert M.hold_summary(exc.value)["staticReason"] == "NAR_PARTIAL_PREOFF_SOURCE_MISSING"
+    assert M.hold_summary(ValueError("private horse or filesystem path"))["staticReason"] == "NAR_PARTIAL_UNCLASSIFIED_HOLD"
+
+
+@pytest.mark.parametrize("issue", ["expired", "slow_inference", "missing_model"])
+def test_partial_freeze_rejects_deadline_or_missing_model(tmp_path, monkeypatch, issue):
+    import import_nar_manual_daily_race_offline as importer
+    monkeypatch.setenv("COMPUTERNAME", "DESKTOP-MVV1FD4")
+    monkeypatch.setattr(importer, "_now_utc", lambda: OBS)
+    folder = tmp_path / "nar-prospective-captures"
+    inbox = folder / "manual-race-inbox"
+    inbox.mkdir(parents=True)
+    (inbox / f"20261110_{int(OBS.timestamp())}_race.zip").write_bytes(fictional_daily_zip())
+    assert M.prepare_manual_source_if_needed(tmp_path, now=OBS)
+    def model(_):
+        if issue == "missing_model":
+            raise OSError("private model path")
+        return fake_model()
+    monkeypatch.setattr(M, "load_nar_private_dual_candidate", model)
+    late = OBS + timedelta(hours=2, minutes=30)
+    reason = {"expired": "NAR_PARTIAL_PREOFF_DEADLINE_PASSED",
+              "slow_inference": "NAR_PARTIAL_INFERENCE_DEADLINE_PASSED",
+              "missing_model": "NAR_PARTIAL_NATIVE_MODEL_NOT_READY"}[issue]
+    with pytest.raises(ValueError, match=reason) as exc:
+        M.freeze_private_from_saved_daily(tmp_path,
+            generated_utc=late if issue == "expired" else GEN,
+            completion_clock=lambda: late if issue == "slow_inference" else GEN)
+    assert M.hold_summary(exc.value)["staticReason"] == reason
+    assert not (folder / "20261110_NAR_partial3of5_dual_catboost_PRIVATE.json").exists()
