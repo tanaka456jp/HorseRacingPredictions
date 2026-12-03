@@ -113,8 +113,42 @@ jobs:
           }
           $raw = @(& $vpy -B .\scripts\freeze_nar_partial_catboost_daily_private.py --private-root $private --import-manual-if-needed 2>&1)
           if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
-            # No current verified daily ZIP, late capture, or existing lock:
-            # do NOT invent a new forecast or claim prospective metrics.
+            # Fixed known status codes only; never print raw source rows,
+            # arbitrary exception strings, or private paths.
+            if ($raw.Count -eq 1) {
+              try {
+                $held = [string]$raw[0] | ConvertFrom-Json
+                $allowed = @(
+                  'NAR_PARTIAL_PRIVATE_PC2_CONTEXT_INVALID',
+                  'NAR_PARTIAL_PRIVATE_CAPTURE_DIR_MISSING',
+                  'NAR_PARTIAL_PREOFF_SOURCE_MISSING',
+                  'NAR_PARTIAL_EXACTLY_ONE_PRIOR_SOURCE_REQUIRED',
+                  'NAR_PARTIAL_PRIOR_CAPTURE_INVALID',
+                  'NAR_PARTIAL_SALTED_ORIGIN_MISMATCH',
+                  'NAR_PARTIAL_SOURCE_CHRONOLOGY_INVALID',
+                  'NAR_PARTIAL_PREOFF_DEADLINE_PASSED',
+                  'NAR_PARTIAL_INFERENCE_DEADLINE_PASSED',
+                  'NAR_PARTIAL_NATIVE_MODEL_NOT_READY',
+                  'NAR_PARTIAL_MANUAL_INBOX_INVALID',
+                  'NAR_PARTIAL_MANUAL_SOURCE_AMBIGUOUS',
+                  'NAR_PARTIAL_MODEL_FEATURE_SCHEMA_INVALID',
+                  'NAR_PARTIAL_EXISTING_COMMITMENT_WRONG_CONTRACT',
+                  'NAR_PARTIAL_EXISTING_MODEL_FORECAST_MISMATCH',
+                  'NAR_PREOFF_NOT_EARLY_ENOUGH',
+                  'NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID',
+                  'NAR_PREOFF_POST_EVENT_RACE_DATA_PRESENT',
+                  'NAR_PREOFF_INCOMPLETE_RACE_ROSTER',
+                  'NAR_MANUAL_RACE_SOURCE_TIME_INVALID',
+                  'NAR_MANUAL_RACE_INBOX_ONLY',
+                  'NAR_PARTIAL_UNCLASSIFIED_HOLD'
+                )
+                if ($held.schema -ceq 'NAR.PC2.FittedModelPartialFeatureFrozen.v1' -and
+                    $held.status -ceq 'HOLD_NO_VERIFIED_REAL_PREOFF_SOURCE_OR_MODEL' -and
+                    [string]$held.staticReason -cin $allowed) {
+                  Write-Host ('NAR_PARTIAL_STATIC_HOLD=' + [string]$held.staticReason)
+                }
+              } catch { }
+            }
             Write-Host 'NAR_FORWARD_CATBOOST_PREOFF_LOCK_HOLD'
             Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'ready=false'
             exit 0
