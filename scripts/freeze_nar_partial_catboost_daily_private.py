@@ -134,7 +134,8 @@ def freeze_partial_from_official_source(
     return frozen, counts
 
 
-def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime) -> dict:
+def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime,
+                                    completion_clock=None) -> dict:
     if (os.environ.get("COMPUTERNAME") != "DESKTOP-MVV1FD4"
             or not root.is_absolute() or root.is_symlink()
             or not root.is_dir() or generated_utc.utcoffset() is None):
@@ -144,6 +145,8 @@ def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime) -> d
     if not capture.is_dir() or capture.is_symlink():
         raise ValueError("NAR_PARTIAL_PRIVATE_CAPTURE_DIR_MISSING")
     originals = list(capture.glob(f"{day:%Y%m%d}_????????T??????Z_race.zip"))
+    if not originals:
+        raise ValueError("NAR_PARTIAL_PREOFF_SOURCE_MISSING")
     if len(originals) != 1:
         raise ValueError("NAR_PARTIAL_EXACTLY_ONE_PRIOR_SOURCE_REQUIRED")
     original = originals[0]
@@ -169,9 +172,17 @@ def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime) -> d
     )
     if observed.utcoffset() is None or observed > generated_utc:
         raise ValueError("NAR_PARTIAL_SOURCE_CHRONOLOGY_INVALID")
-    model = load_nar_private_dual_candidate(
-        root / "nar-forward-models" / "2017-2021-fit-2022-tune-v1"
-    )
+    # Reject stale source before loading the native models.
+    audit = validate_official_daily_race_zip(blob, race_day=day, host_captured_utc=observed)
+    earliest = datetime.fromisoformat(audit.earliest_off_utc.replace("Z", "+00:00"))
+    if generated_utc + timedelta(minutes=10) >= earliest:
+        raise ValueError("NAR_PARTIAL_PREOFF_DEADLINE_PASSED")
+    try:
+        model = load_nar_private_dual_candidate(
+            root / "nar-forward-models" / "2017-2021-fit-2022-tune-v1"
+        )
+    except Exception:
+        raise ValueError("NAR_PARTIAL_NATIVE_MODEL_NOT_READY") from None
     target = capture / f"{day:%Y%m%d}_NAR_partial3of5_dual_catboost_PRIVATE.json"
     existing_verified = False
     if target.exists() or target.is_symlink():
@@ -222,6 +233,11 @@ def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime) -> d
         }
         content = json.dumps(result, ensure_ascii=False, sort_keys=True,
                              allow_nan=False).encode("utf-8")
+        if completion_clock is not None:
+            finished = completion_clock()
+            if (finished.utcoffset() is None or finished < generated_utc
+                    or finished + timedelta(minutes=10) >= earliest):
+                raise ValueError("NAR_PARTIAL_INFERENCE_DEADLINE_PASSED")
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
@@ -285,6 +301,43 @@ def prepare_manual_source_if_needed(root: Path, *, now: datetime) -> bool:
     return True
 
 
+_HOLD_CODES = frozenset({
+    "NAR_PARTIAL_PRIVATE_PC2_CONTEXT_INVALID",
+    "NAR_PARTIAL_PRIVATE_CAPTURE_DIR_MISSING",
+    "NAR_PARTIAL_PREOFF_SOURCE_MISSING",
+    "NAR_PARTIAL_EXACTLY_ONE_PRIOR_SOURCE_REQUIRED",
+    "NAR_PARTIAL_PRIOR_CAPTURE_INVALID",
+    "NAR_PARTIAL_SALTED_ORIGIN_MISMATCH",
+    "NAR_PARTIAL_SOURCE_CHRONOLOGY_INVALID",
+    "NAR_PARTIAL_PREOFF_DEADLINE_PASSED",
+    "NAR_PARTIAL_INFERENCE_DEADLINE_PASSED",
+    "NAR_PARTIAL_NATIVE_MODEL_NOT_READY",
+    "NAR_PARTIAL_MANUAL_INBOX_INVALID",
+    "NAR_PARTIAL_MANUAL_SOURCE_AMBIGUOUS",
+    "NAR_PARTIAL_MODEL_FEATURE_SCHEMA_INVALID",
+    "NAR_PARTIAL_EXISTING_COMMITMENT_WRONG_CONTRACT",
+    "NAR_PARTIAL_EXISTING_MODEL_FORECAST_MISMATCH",
+    "NAR_PREOFF_NOT_EARLY_ENOUGH",
+    "NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID",
+    "NAR_PREOFF_POST_EVENT_RACE_DATA_PRESENT",
+    "NAR_PREOFF_INCOMPLETE_RACE_ROSTER",
+    "NAR_MANUAL_RACE_SOURCE_TIME_INVALID",
+    "NAR_MANUAL_RACE_INBOX_ONLY",
+})
+
+
+def hold_summary(exc):
+    reason = str(exc) if isinstance(exc, ValueError) else ""
+    return {
+        "schema": "NAR.PC2.FittedModelPartialFeatureFrozen.v1",
+        "status": "HOLD_NO_VERIFIED_REAL_PREOFF_SOURCE_OR_MODEL",
+        "staticReason": reason if reason in _HOLD_CODES else "NAR_PARTIAL_UNCLASSIFIED_HOLD",
+        "raw_data_uploaded": False,
+        "actual_bets": 0,
+        "positive_ev_proven": False,
+    }
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--private-root", type=Path, required=True)
@@ -299,16 +352,11 @@ def main() -> int:
             )
         output = freeze_private_from_saved_daily(
             args.private_root, generated_utc=datetime.now(timezone.utc),
+            completion_clock=lambda: datetime.now(timezone.utc),
         )
         output["manual_source_imported_this_run"] = imported
-    except Exception:
-        print(json.dumps({
-            "schema": "NAR.PC2.FittedModelPartialFeatureFrozen.v1",
-            "status": "HOLD_NO_VERIFIED_REAL_PREOFF_SOURCE_OR_MODEL",
-            "raw_data_uploaded": False,
-            "actual_bets": 0,
-            "positive_ev_proven": False,
-        }, sort_keys=True))
+    except Exception as exc:
+        print(json.dumps(hold_summary(exc), sort_keys=True))
         return 2
     print(json.dumps(output, sort_keys=True))
     return 0
