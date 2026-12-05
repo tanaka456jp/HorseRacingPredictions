@@ -164,3 +164,114 @@ def test_invalid_rank_tie_still_holds(tmp_path, monkeypatch):
     final.write_bytes(completed_zip(invalid_tie=True))
     with pytest.raises(M.PrivateNarSettlementHold, match="UNRESOLVED_FINISH"):
         M.score_private_postevent_zip(tmp_path,final,now_utc=RECEIVED)
+
+
+def _fixture_receipt(tmp_path):
+    from test_verify_nar_catboost_hosted_receipt import fixture
+    _, _, receipt, _ = fixture()
+    snap = tmp_path / "nar-prospective-captures" / "20261110_NAR_partial3of5_dual_catboost_PRIVATE.json"
+    frozen, doc = M.load_verified_private_forecast(snap)
+    receipt["blinded_digest"] = doc["blinded_digest"]
+    receipt["frozen_races_declared"] = len(frozen.races)
+    return receipt
+
+
+def test_auto_final_capture_then_full_private_settlement(tmp_path, monkeypatch):
+    final = prepared(tmp_path, monkeypatch)
+    name, payload = final.name, final.read_bytes()
+    final.unlink()
+    receipt = _fixture_receipt(tmp_path)
+    calls = []
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return RECEIVED if tz is not None else RECEIVED.replace(tzinfo=None)
+
+    def fake_download(directory, phase, now_utc, *, max_bytes):
+        calls.append((directory, phase, now_utc))
+        assert max_bytes == M._MAX_SOURCE
+        return name, payload
+
+    monkeypatch.setattr(M, "datetime", FixedClock)
+    monkeypatch.setattr(M, "request_official_daily_zip_once", fake_download)
+    actual = M.capture_final_once(tmp_path, receipt, now_utc=RECEIVED)
+    assert actual == final
+    assert actual.read_bytes() == payload
+    output = M.score_private_postevent_zip(tmp_path, actual, now_utc=RECEIVED,
+                                           hosted_receipt=receipt)
+    assert output["fully_settled_races"] == output["frozen_race_denominator"] == 2
+    assert output["supplied_hosted_receipt_matches_private_forecast"] is True
+    assert not output["positive_ev_proven"]
+    with pytest.raises(M.PrivateNarSettlementHold, match="ALREADY_STAGED"):
+        M.capture_final_once(tmp_path, receipt, now_utc=RECEIVED)
+    assert len(calls) == 1
+    assert calls[0][1] == "postevent"
+
+
+@pytest.mark.parametrize("issue", ["early", "no_receipt", "wrong_digest", "wrong_pc", "no_forecast"])
+def test_auto_final_never_requests_before_all_private_prerequisites(
+    tmp_path, monkeypatch, issue,
+):
+    final = prepared(tmp_path, monkeypatch)
+    final.unlink()
+    receipt = _fixture_receipt(tmp_path)
+    now = RECEIVED
+    if issue == "early":
+        now = LAST + timedelta(minutes=19)
+    elif issue == "no_receipt":
+        receipt = None
+    elif issue == "wrong_digest":
+        receipt["blinded_digest"] = "f" * 64
+    elif issue == "wrong_pc":
+        monkeypatch.setenv("COMPUTERNAME", "OTHER-PC")
+    elif issue == "no_forecast":
+        (tmp_path / "nar-prospective-captures" /
+         "20261110_NAR_partial3of5_dual_catboost_PRIVATE.json").unlink()
+    calls = []
+    monkeypatch.setattr(M, "request_official_daily_zip_once",
+                        lambda *a, **kw: calls.append((a, kw)))
+    with pytest.raises(ValueError):
+        M.capture_final_once(tmp_path, receipt, now_utc=now)
+    assert not calls
+    assert not final.exists()
+
+
+@pytest.mark.parametrize("issue", ["wrong_day", "too_early", "stale", "future", "not_zip", "wrong_name"])
+def test_auto_final_invalid_download_is_not_persisted(tmp_path, monkeypatch, issue):
+    final = prepared(tmp_path, monkeypatch)
+    filename = final.name
+    payload = final.read_bytes()
+    final.unlink()
+    receipt = _fixture_receipt(tmp_path)
+    if issue == "wrong_day":
+        filename = filename.replace("20261110", "20261109", 1)
+    elif issue == "too_early":
+        filename = f"20261110_{int((LAST + timedelta(minutes=19)).timestamp())}_race.zip"
+    elif issue == "stale":
+        # Move the observation later so the genuine filename is now stale.
+        pass
+    elif issue == "future":
+        filename = f"20261110_{int((RECEIVED + timedelta(minutes=2)).timestamp())}_race.zip"
+    elif issue == "not_zip":
+        payload = b"not a zip"
+    elif issue == "wrong_name":
+        filename = "../untrusted.zip"
+    observed = RECEIVED + timedelta(minutes=41) if issue == "stale" else RECEIVED
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return observed if tz is not None else observed.replace(tzinfo=None)
+
+    calls = []
+    def fake_download(*a, **kw):
+        calls.append(1)
+        return filename, payload
+
+    monkeypatch.setattr(M, "datetime", FixedClock)
+    monkeypatch.setattr(M, "request_official_daily_zip_once", fake_download)
+    with pytest.raises(ValueError):
+        M.capture_final_once(tmp_path, receipt, now_utc=observed)
+    assert calls == [1]
+    assert not list(final.parent.iterdir())
