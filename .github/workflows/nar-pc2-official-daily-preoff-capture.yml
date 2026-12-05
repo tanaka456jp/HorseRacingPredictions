@@ -1,13 +1,14 @@
 name: NAR PC2 Official Daily Preoff ZIP Capture (PRIVATE / NO EV)
 
+# Legacy diagnostic: no provider request on code pushes.
 on:
-  push:
-    branches: ["feature/weekly-odds-free-note-20261021"]
-    paths:
-      - ".github/workflows/nar-pc2-official-daily-preoff-capture.yml"
-      - "scripts/capture_nar_official_daily_preoff_once.py"
-      - "tests/test_nar_official_daily_preoff.py"
   workflow_dispatch:
+    inputs:
+      single_official_roster_download_authorized:
+        description: "Explicitly approve one official daily ZIP attempt before off"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +19,7 @@ concurrency:
 
 jobs:
   pc2-capture-one-real-official-race-zip:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.single_official_roster_download_authorized }}
     runs-on: [self-hosted, Windows]
     timeout-minutes: 8
     steps:
