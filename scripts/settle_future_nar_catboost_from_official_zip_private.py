@@ -4,7 +4,8 @@ All-races settlement accepts explicit non-refund DNF and valid numeric ties.
 Missing results, scratches, uncertain refunds, payout conflicts or changed
 horse names keep the whole day's metrics in HOLD: no favorable subset.
 Requires a previously frozen tamper-checked private model forecast and its
-original official preoff ZIP. Does not download, write or upload sources.
+original official preoff ZIP. Offline by default; explicit final capture mode
+allows one official daily ZIP request into the private inbox. Never uploads sources.
 """
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ import secrets
 from zipfile import BadZipFile, ZipFile
 
 from capture_nar_official_daily_preoff_once import (
-    _JST, _rows, validate_official_daily_race_zip,
+    _JST, _rows, _safe_private_directory, request_official_daily_zip_once,
+    validate_official_daily_race_zip,
 )
 from score_prospective_dual_model_private import load_verified_private_forecast
 from verify_nar_catboost_hosted_receipt import match_private_receipt
@@ -351,18 +353,76 @@ def score_private_postevent_zip(
     }
 
 
+def capture_final_once(root: Path, hosted_receipt: dict | None, *,
+                       now_utc: datetime) -> Path:
+    """Only after a matching frozen forecast and the last off + 20 minutes."""
+    if (os.environ.get("COMPUTERNAME") != "DESKTOP-MVV1FD4"
+            or not root.is_absolute() or not _safe_private_directory(root)
+            or now_utc.utcoffset() is None or not isinstance(hosted_receipt, dict)):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_CONTEXT_INVALID")
+    now = now_utc.astimezone(timezone.utc)
+    day = now.astimezone(_JST).date()
+    folder = root / "nar-prospective-captures"
+    if not _safe_private_directory(folder):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_CONTEXT_INVALID")
+    frozen_path = folder / f"{day:%Y%m%d}_NAR_partial3of5_dual_catboost_PRIVATE.json"
+    if not frozen_path.is_file() or frozen_path.is_symlink():
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_FORECAST_MISSING")
+    frozen, doc = load_verified_private_forecast(frozen_path)
+    if (frozen.jurisdiction != "NAR" or frozen.race_day_jst != day.isoformat()
+            or not frozen.races or doc.get("source_feature_mode_PRIVATE") != _MODE
+            or doc.get("model_missing_features_do_not_equal_full_feature_model") is not True
+            or not match_private_receipt(frozen, doc, hosted_receipt)):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_RECEIPT_MISMATCH")
+    last_off = max(datetime.fromisoformat(r.off_utc).astimezone(timezone.utc)
+                   for r in frozen.races)
+    if now < last_off + _WAIT:
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_TOO_EARLY")
+    inbox = folder / "postevent-inbox"
+    inbox.mkdir(exist_ok=True)
+    if not _safe_private_directory(inbox):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_INBOX_INVALID")
+    if list(inbox.glob(f"{day:%Y%m%d}_*_race.zip")):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_ALREADY_STAGED_USE_OFFLINE")
+    filename, blob = request_official_daily_zip_once(
+        folder, "postevent", now, max_bytes=_MAX_SOURCE,
+    )
+    match = re.fullmatch(r"([0-9]{8})_([1-9][0-9]{8,12})_race\.zip", filename or "")
+    observed = datetime.now(timezone.utc)
+    if not match or match[1] != day.strftime("%Y%m%d") or observed.astimezone(_JST).date() != day:
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_OFFICIAL_NAME_INVALID")
+    generated = datetime.fromtimestamp(int(match[2]), timezone.utc)
+    if (generated < last_off + _WAIT or generated > observed + timedelta(seconds=90)
+            or observed - generated > _FRESH):
+        raise PrivateNarSettlementHold("NAR_MODEL_AUTO_FINAL_TIMESTAMP_INVALID")
+    _daily_tables(blob, day, final=True)
+    target = inbox / filename
+    with target.open("xb") as handle:
+        handle.write(blob)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return target
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--private-root", type=Path, required=True)
-    p.add_argument("--final-official-daily-zip", type=Path, required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--final-official-daily-zip", type=Path)
+    mode.add_argument("--capture-final-once", action="store_true")
     args = p.parse_args()
     try:
+        receipt = (json.loads(os.environ["NAR_HOSTED_RECEIPT_JSON"])
+                   if os.environ.get("NAR_HOSTED_RECEIPT_JSON") else None)
+        path = (capture_final_once(args.private_root, receipt,
+                                  now_utc=datetime.now(timezone.utc))
+                if args.capture_final_once else args.final_official_daily_zip)
         result = score_private_postevent_zip(
-            args.private_root, args.final_official_daily_zip,
-            now_utc=datetime.now(timezone.utc),
-            hosted_receipt=json.loads(os.environ["NAR_HOSTED_RECEIPT_JSON"])
-            if os.environ.get("NAR_HOSTED_RECEIPT_JSON") else None,
+            args.private_root, path, now_utc=datetime.now(timezone.utc),
+            hosted_receipt=receipt,
         )
+        result["private_files_modified"] = args.capture_final_once
+        result["official_final_auto_capture"] = args.capture_final_once
     except Exception as exc:
         code = str(exc) if isinstance(exc, PrivateNarSettlementHold) else ""
         if not re.fullmatch(r"NAR_MODEL_[A-Z0-9_]{1,100}", code):

@@ -150,3 +150,30 @@ def test_real_roster_baseline_cannot_be_backfilled_after_first_off():
             generated_at_utc=datetime(2026, 11, 10, 2, 30, tzinfo=timezone.utc),
             race_day=DAY, private_salt=bytes(range(32)),
         )
+
+
+def test_daily_request_attempt_cap_even_after_network_failure(tmp_path, monkeypatch):
+    calls = []
+    class FailingOpener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            raise OSError("fictional outage")
+    monkeypatch.setattr(M.urllib.request, "build_opener", lambda *a: FailingOpener())
+    with pytest.raises(OSError):
+        M.request_official_daily_zip_once(tmp_path, "preoff", EARLY, max_bytes=1000)
+    with pytest.raises(M.NarPreoffDailyHold, match="ALREADY_ATTEMPTED"):
+        M.request_official_daily_zip_once(tmp_path, "preoff", EARLY, max_bytes=1000)
+    with pytest.raises(M.NarPreoffDailyHold, match="INTERVAL_HOLD"):
+        M.request_official_daily_zip_once(tmp_path, "postevent", EARLY, max_bytes=1000)
+    from datetime import timedelta
+    with pytest.raises(OSError):
+        M.request_official_daily_zip_once(
+            tmp_path, "postevent", EARLY + timedelta(minutes=2), max_bytes=1000,
+        )
+    assert calls == [M._OFFICIAL_RACE, M._OFFICIAL_RACE]
+
+
+def test_daily_download_redirect_is_not_followed():
+    assert M._RejectRedirect().redirect_request(
+        None, None, 302, "fictional", {}, "https://example.invalid/"
+    ) is None

@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import urllib.request
 from zipfile import BadZipFile, ZipFile
 
@@ -189,6 +190,77 @@ def validate_official_daily_race_zip(
     )
 
 
+def _safe_private_directory(path: Path) -> bool:
+    if not path.is_dir() or path.is_symlink():
+        return False
+    return not bool(getattr(path.lstat(), "st_file_attributes", 0)
+                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+class _RejectRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _reserve_daily_request(directory: Path, phase: str, now_utc: datetime) -> None:
+    """Count attempted requests, including errors, before any network access."""
+    if (phase not in {"preoff", "postevent"} or now_utc.utcoffset() is None
+            or not _safe_private_directory(directory)):
+        raise NarPreoffDailyHold("NAR_DAILY_REQUEST_CONTEXT_INVALID")
+    now = now_utc.astimezone(timezone.utc)
+    day = now.astimezone(_JST).date()
+    lock = directory / f".{day:%Y%m%d}_official_daily_request_gate.lock"
+    try:
+        with lock.open("x", encoding="ascii"):
+            pass
+    except FileExistsError as exc:
+        raise NarPreoffDailyHold("NAR_DAILY_REQUEST_GATE_BUSY") from exc
+    try:
+        marker = directory / f".{day:%Y%m%d}_official_{phase}_attempt.txt"
+        if marker.exists() or marker.is_symlink():
+            raise NarPreoffDailyHold("NAR_DAILY_PHASE_ALREADY_ATTEMPTED")
+        for checked_day in (day, day - timedelta(days=1)):
+            for checked_phase in ("preoff", "postevent"):
+                if checked_day == day and checked_phase == phase:
+                    continue
+                prior = directory / f".{checked_day:%Y%m%d}_official_{checked_phase}_attempt.txt"
+                if prior.is_symlink():
+                    raise NarPreoffDailyHold("NAR_DAILY_REQUEST_LEDGER_INVALID")
+                if prior.exists():
+                    if not prior.is_file() or prior.stat().st_size > 128:
+                        raise NarPreoffDailyHold("NAR_DAILY_REQUEST_LEDGER_INVALID")
+                    stamp = datetime.fromisoformat(prior.read_text(encoding="ascii"))
+                    if (stamp.utcoffset() is None or
+                            stamp.astimezone(_JST).date() != checked_day or
+                            now - stamp.astimezone(timezone.utc) < timedelta(minutes=2)):
+                        raise NarPreoffDailyHold("NAR_DAILY_REQUEST_INTERVAL_HOLD")
+        with marker.open("x", encoding="ascii") as handle:
+            handle.write(now.isoformat())
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        lock.unlink()
+
+
+def request_official_daily_zip_once(
+    directory: Path, phase: str, now_utc: datetime, *, max_bytes: int,
+) -> tuple[str | None, bytes]:
+    """Fixed public download endpoint, no redirects/retry; keep bytes local."""
+    _reserve_daily_request(directory, phase, now_utc)
+    request = urllib.request.Request(
+        _OFFICIAL_RACE, headers={"User-Agent": "HorseRacingPredictions/1.0 personal research"},
+    )
+    opener = urllib.request.build_opener(_RejectRedirect())
+    with opener.open(request, timeout=30) as response:
+        if response.geturl() != _OFFICIAL_RACE:
+            raise NarPreoffDailyHold("NAR_DAILY_REDIRECT_REJECTED")
+        filename = response.headers.get_filename()
+        blob = response.read(max_bytes + 1)
+    if len(blob) > max_bytes or not blob.startswith(b"PK\x03\x04"):
+        raise NarPreoffDailyHold("NAR_DAILY_SOURCE_NOT_ZIP_OR_TOO_LARGE")
+    return filename, blob
+
+
 def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
     """Single official fetch; persist ZIP privately only if ALL gates pass."""
     day = now_utc.astimezone(_JST).date()
@@ -228,13 +300,9 @@ def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
                 or verified.flat_races != metadata["race_count"]):
             raise NarPreoffDailyHold("NAR_PREOFF_EXISTING_ZIP_AUDIT_MISMATCH")
         return replace(verified, reused_existing_private_capture=True)
-    request = urllib.request.Request(
-        _OFFICIAL_RACE, headers={"User-Agent": "HorseRacingPredictions/1.0 personal research"},
+    _, blob = request_official_daily_zip_once(
+        directory, "preoff", now_utc, max_bytes=_MAX_COMPRESSED,
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        if response.geturl() != _OFFICIAL_RACE:
-            raise NarPreoffDailyHold("NAR_PREOFF_REDIRECT_REJECTED")
-        blob = response.read(_MAX_COMPRESSED + 1)
     after_download = datetime.now(timezone.utc)
     audit = validate_official_daily_race_zip(
         blob, race_day=day, host_captured_utc=after_download,

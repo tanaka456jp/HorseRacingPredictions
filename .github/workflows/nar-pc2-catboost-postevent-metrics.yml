@@ -1,12 +1,12 @@
 name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
 
-# Always postevent, no provider request, no gambling and no private upload.
-# Manually stage original official YYYYMMDD_epoch_race.zip in PC2 D: inbox.
+# Always postevent; offline by default, or explicitly authorize one final ZIP.
+# No wagering, polling, redirects or private upload.
 on:
   workflow_dispatch:
     inputs:
       official_final_zip_filename:
-        description: "Exact official YYYYMMDD_UNIXEPOCH_race.zip in PC2 private postevent-inbox"
+        description: "Exact staged official ZIP name, or AUTO_OFFICIAL_FINAL for one approved request"
         type: string
         required: true
       preoff_receipt_run_id:
@@ -65,7 +65,8 @@ jobs:
             Write-Host 'NAR_MODEL_POSTEVENT_PC2_CONTEXT_HOLD'
             exit 2
           }
-          if ($env:OFFICIAL_FINAL_FILENAME -cnotmatch '^[0-9]{8}_[1-9][0-9]{8,12}_race\.zip$') {
+          $auto = $env:OFFICIAL_FINAL_FILENAME -ceq 'AUTO_OFFICIAL_FINAL'
+          if (-not $auto -and $env:OFFICIAL_FINAL_FILENAME -cnotmatch '^[0-9]{8}_[1-9][0-9]{8,12}_race\.zip$') {
             Write-Host 'NAR_MODEL_POSTEVENT_SOURCE_FILENAME_INVALID'
             exit 2
           }
@@ -74,19 +75,26 @@ jobs:
           $private = 'D:\Development\HorseRacingPredictions-PrivateReview'
           $vpy = Join-Path $private 'nar-exploratory-venv\Scripts\python.exe'
           $inbox = Join-Path $private 'nar-prospective-captures\postevent-inbox'
-          if (-not (Test-Path -LiteralPath $vpy -PathType Leaf) -or
-              -not (Test-Path -LiteralPath $inbox -PathType Container) -or
-              ((Get-Item -LiteralPath $inbox -Force).Attributes -band
-                [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            Write-Host 'NAR_MODEL_POSTEVENT_PRIVATE_INBOX_OR_RUNTIME_HOLD'
+          if (-not (Test-Path -LiteralPath $vpy -PathType Leaf)) {
+            Write-Host 'NAR_MODEL_POSTEVENT_RUNTIME_HOLD'
             exit 2
           }
-          $file = Join-Path $inbox $env:OFFICIAL_FINAL_FILENAME
-          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-            Write-Host 'NAR_MODEL_POSTEVENT_OFFICIAL_FINAL_ZIP_NOT_STAGED_HOLD'
-            exit 2
+          if ($auto) {
+            $raw = @(& $vpy -B .\scripts\settle_future_nar_catboost_from_official_zip_private.py --private-root $private --capture-final-once 2>&1)
+          } else {
+            if (-not (Test-Path -LiteralPath $inbox -PathType Container) -or
+                ((Get-Item -LiteralPath $inbox -Force).Attributes -band
+                  [IO.FileAttributes]::ReparsePoint) -ne 0) {
+              Write-Host 'NAR_MODEL_POSTEVENT_PRIVATE_INBOX_HOLD'
+              exit 2
+            }
+            $file = Join-Path $inbox $env:OFFICIAL_FINAL_FILENAME
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              Write-Host 'NAR_MODEL_POSTEVENT_OFFICIAL_FINAL_ZIP_NOT_STAGED_HOLD'
+              exit 2
+            }
+            $raw = @(& $vpy -B .\scripts\settle_future_nar_catboost_from_official_zip_private.py --private-root $private --final-official-daily-zip $file 2>&1)
           }
-          $raw = @(& $vpy -B .\scripts\settle_future_nar_catboost_from_official_zip_private.py --private-root $private --final-official-daily-zip $file 2>&1)
           if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
             if ($raw.Count -eq 1) {
               try {
@@ -115,7 +123,8 @@ jobs:
               $d.independent_prediction_receipt_checked -ne $false -or
               $d.supplied_hosted_receipt_matches_private_forecast -ne $true -or
               $d.private_source_or_predictions_uploaded -ne $false -or
-              $d.private_files_modified -ne $false -or
+              $d.private_files_modified -ne $auto -or
+              $d.official_final_auto_capture -ne $auto -or
               $d.real_wagers -ne 0 -or
               $d.positive_ev_proven -ne $false) {
             Write-Host 'NAR_MODEL_POSTEVENT_RESULT_SCHEMA_UNTRUSTED'
@@ -141,6 +150,7 @@ jobs:
             hypotheticalPaperNetROI = [double]$d.hypothetical_net_paper_roi
             githubHostedBlindedReceiptMatched = $true
             independentlyWitnessedPreoffForecast = $false
+            officialFinalAutoCapture = $auto
             privateSourceUploaded = $false
             actualBets = 0
             positiveEVProven = $false
