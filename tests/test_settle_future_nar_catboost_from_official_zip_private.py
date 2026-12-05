@@ -198,6 +198,7 @@ def test_auto_final_capture_then_full_private_settlement(tmp_path, monkeypatch):
     actual = M.capture_final_once(tmp_path, receipt, now_utc=RECEIVED)
     assert actual == final
     assert actual.read_bytes() == payload
+    monkeypatch.setattr(M, "datetime", datetime)
     output = M.score_private_postevent_zip(tmp_path, actual, now_utc=RECEIVED,
                                            hosted_receipt=receipt)
     assert output["fully_settled_races"] == output["frozen_race_denominator"] == 2
