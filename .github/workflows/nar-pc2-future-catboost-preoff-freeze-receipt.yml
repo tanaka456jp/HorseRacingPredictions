@@ -1,0 +1,26 @@
+name: NAR PC2 Future CatBoost 3-of-5 Preoff Freeze + Independent Receipt
+
+# Default-branch registration only. Select the reviewed research branch
+# when dispatching. This main version never runs on a private machine
+# and cannot fetch provider data or issue a prediction receipt.
+on:
+  workflow_dispatch:
+    inputs:
+      single_official_roster_download_authorized:
+        description: "I approve one official current-day NAR race ZIP request for PRIVATE authorized research"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  wrong-ref:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject default-branch execution
+        run: |
+          echo 'Select feature/weekly-odds-free-note-20261021; this is a registration-only workflow.'
+          exit 1
