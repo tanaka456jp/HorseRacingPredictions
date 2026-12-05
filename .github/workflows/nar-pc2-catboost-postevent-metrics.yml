@@ -1,0 +1,28 @@
+name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
+
+# Default-branch registration only. Dispatch the reviewed research branch.
+# This main version never reads private data or processes a receipt.
+on:
+  workflow_dispatch:
+    inputs:
+      official_final_zip_filename:
+        description: "Exact official YYYYMMDD_UNIXEPOCH_race.zip in PC2 private postevent-inbox"
+        type: string
+        required: true
+      preoff_receipt_run_id:
+        description: "Successful preoff receipt GitHub Actions run ID (not postevent run)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  wrong-ref:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject default-branch execution
+        run: |
+          echo 'Select feature/weekly-odds-free-note-20261021; this is a registration-only workflow.'
+          exit 1
