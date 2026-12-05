@@ -69,6 +69,61 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
             # Source can be absent/late; no automatic retries and no
             # secondary provider requests in this job.
+            if ($raw.Count -eq 1) {
+              try {
+                $held = [string]$raw[0] | ConvertFrom-Json
+                $allowed = @(
+                  'NAR_DAILY_PHASE_ALREADY_ATTEMPTED',
+                  'NAR_DAILY_REDIRECT_REJECTED',
+                  'NAR_DAILY_REQUEST_CONTEXT_INVALID',
+                  'NAR_DAILY_REQUEST_GATE_BUSY',
+                  'NAR_DAILY_REQUEST_INTERVAL_HOLD',
+                  'NAR_DAILY_REQUEST_LEDGER_INVALID',
+                  'NAR_DAILY_SOURCE_NOT_ZIP_OR_TOO_LARGE',
+                  'NAR_PREOFF_CAPTURE_INPUT_INVALID',
+                  'NAR_PREOFF_CSV_ENCODING_UNRECOGNIZED',
+                  'NAR_PREOFF_CSV_TOO_LARGE',
+                  'NAR_PREOFF_CURRENT_JST_DAY_REQUIRED',
+                  'NAR_PREOFF_DUPLICATE_HORSE_NUMBER',
+                  'NAR_PREOFF_DUPLICATE_RACE',
+                  'NAR_PREOFF_EXISTING_PROVENANCE_INVALID',
+                  'NAR_PREOFF_EXISTING_ZIP_AUDIT_MISMATCH',
+                  'NAR_PREOFF_EXISTING_ZIP_HASH_MISMATCH',
+                  'NAR_PREOFF_HORSE_DATE_MISMATCH',
+                  'NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID',
+                  'NAR_PREOFF_INCOMPLETE_RACE_ROSTER',
+                  'NAR_PREOFF_INVALID_OFF_TIME',
+                  'NAR_PREOFF_MULTIPLE_EXISTING_CAPTURES',
+                  'NAR_PREOFF_NOT_EARLY_ENOUGH',
+                  'NAR_PREOFF_NO_IN_SCOPE_FLAT_RACES',
+                  'NAR_PREOFF_OFFICIAL_CSV_HEADER_MISMATCH',
+                  'NAR_PREOFF_OFFICIAL_CSV_ROW_INVALID',
+                  'NAR_PREOFF_POST_EVENT_RACE_DATA_PRESENT',
+                  'NAR_PREOFF_PRIVATE_DIRECTORY_INVALID',
+                  'NAR_PREOFF_RACE_DATE_MISMATCH',
+                  'NAR_PREOFF_RACE_OR_ROSTER_EMPTY',
+                  'NAR_PREOFF_REQUIRED_FILES_MISSING',
+                  'NAR_PREOFF_UNSUPPORTED_SCHEDULE',
+                  'NAR_PREOFF_ZIP_MEMBERS_UNEXPECTED',
+                  'NAR_PREOFF_ZIP_MEMBER_UNTRUSTED',
+                  'NAR_PREOFF_ZIP_UNREADABLE',
+                  'NAR_DAILY_HTTP_REDIRECT_HOLD',
+                  'NAR_DAILY_HTTP_ACCESS_HOLD',
+                  'NAR_DAILY_HTTP_RATE_LIMIT_HOLD',
+                  'NAR_DAILY_HTTP_OTHER_HOLD',
+                  'NAR_DAILY_NETWORK_HOLD',
+                  'NAR_DAILY_PRIVATE_IO_HOLD',
+                  'NAR_DAILY_UNCLASSIFIED_HOLD'
+                )
+                if ($held.schema -ceq 'NAR.OfficialDailyPreoffCapture.v1' -and
+                    $held.result -ceq 'HOLD' -and
+                    $held.source_bytes_uploaded -eq $false -and
+                    $held.positive_ev_proven -eq $false -and
+                    $allowed -ccontains [string]$held.staticReason) {
+                  Write-Host ('NAR_FORWARD_CAPTURE_STATIC_HOLD=' + [string]$held.staticReason)
+                }
+              } catch { }
+            }
             Write-Host 'NAR_FORWARD_CAPTURE_SOURCE_NOT_READY_HOLD'
             exit 0
           }

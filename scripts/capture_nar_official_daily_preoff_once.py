@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import urllib.error
 import urllib.request
 from zipfile import BadZipFile, ZipFile
 
@@ -337,6 +338,70 @@ def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
     return audit
 
 
+_STATIC_CAPTURE_REASONS = frozenset({
+    "NAR_DAILY_PHASE_ALREADY_ATTEMPTED",
+    "NAR_DAILY_REDIRECT_REJECTED",
+    "NAR_DAILY_REQUEST_CONTEXT_INVALID",
+    "NAR_DAILY_REQUEST_GATE_BUSY",
+    "NAR_DAILY_REQUEST_INTERVAL_HOLD",
+    "NAR_DAILY_REQUEST_LEDGER_INVALID",
+    "NAR_DAILY_SOURCE_NOT_ZIP_OR_TOO_LARGE",
+    "NAR_PREOFF_CAPTURE_INPUT_INVALID",
+    "NAR_PREOFF_CSV_ENCODING_UNRECOGNIZED",
+    "NAR_PREOFF_CSV_TOO_LARGE",
+    "NAR_PREOFF_CURRENT_JST_DAY_REQUIRED",
+    "NAR_PREOFF_DUPLICATE_HORSE_NUMBER",
+    "NAR_PREOFF_DUPLICATE_RACE",
+    "NAR_PREOFF_EXISTING_PROVENANCE_INVALID",
+    "NAR_PREOFF_EXISTING_ZIP_AUDIT_MISMATCH",
+    "NAR_PREOFF_EXISTING_ZIP_HASH_MISMATCH",
+    "NAR_PREOFF_HORSE_DATE_MISMATCH",
+    "NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID",
+    "NAR_PREOFF_INCOMPLETE_RACE_ROSTER",
+    "NAR_PREOFF_INVALID_OFF_TIME",
+    "NAR_PREOFF_MULTIPLE_EXISTING_CAPTURES",
+    "NAR_PREOFF_NOT_EARLY_ENOUGH",
+    "NAR_PREOFF_NO_IN_SCOPE_FLAT_RACES",
+    "NAR_PREOFF_OFFICIAL_CSV_HEADER_MISMATCH",
+    "NAR_PREOFF_OFFICIAL_CSV_ROW_INVALID",
+    "NAR_PREOFF_POST_EVENT_RACE_DATA_PRESENT",
+    "NAR_PREOFF_PRIVATE_DIRECTORY_INVALID",
+    "NAR_PREOFF_RACE_DATE_MISMATCH",
+    "NAR_PREOFF_RACE_OR_ROSTER_EMPTY",
+    "NAR_PREOFF_REQUIRED_FILES_MISSING",
+    "NAR_PREOFF_UNSUPPORTED_SCHEDULE",
+    "NAR_PREOFF_ZIP_MEMBERS_UNEXPECTED",
+    "NAR_PREOFF_ZIP_MEMBER_UNTRUSTED",
+    "NAR_PREOFF_ZIP_UNREADABLE",
+    "NAR_DAILY_HTTP_REDIRECT_HOLD",
+    "NAR_DAILY_HTTP_ACCESS_HOLD",
+    "NAR_DAILY_HTTP_RATE_LIMIT_HOLD",
+    "NAR_DAILY_HTTP_OTHER_HOLD",
+    "NAR_DAILY_NETWORK_HOLD",
+    "NAR_DAILY_PRIVATE_IO_HOLD",
+    "NAR_DAILY_UNCLASSIFIED_HOLD",
+})
+
+
+def _static_capture_reason(exc: Exception) -> str:
+    """Return only fixed diagnostic codes; never surface exception payloads."""
+    if isinstance(exc, NarPreoffDailyHold) and str(exc) in _STATIC_CAPTURE_REASONS:
+        return str(exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        if 300 <= exc.code < 400:
+            return "NAR_DAILY_HTTP_REDIRECT_HOLD"
+        if exc.code in (401, 403):
+            return "NAR_DAILY_HTTP_ACCESS_HOLD"
+        if exc.code == 429:
+            return "NAR_DAILY_HTTP_RATE_LIMIT_HOLD"
+        return "NAR_DAILY_HTTP_OTHER_HOLD"
+    if isinstance(exc, (urllib.error.URLError, TimeoutError)):
+        return "NAR_DAILY_NETWORK_HOLD"
+    if isinstance(exc, OSError):
+        return "NAR_DAILY_PRIVATE_IO_HOLD"
+    return "NAR_DAILY_UNCLASSIFIED_HOLD"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--private-output-dir", type=Path, required=True)
@@ -346,10 +411,11 @@ def main() -> int:
             directory=args.private_output_dir,
             now_utc=datetime.now(timezone.utc),
         )
-    except Exception:
+    except Exception as exc:
         # No private ZIP path, identity, raw row, stack trace or digest in CI.
         print(json.dumps({
             "schema": "NAR.OfficialDailyPreoffCapture.v1", "result": "HOLD",
+            "staticReason": _static_capture_reason(exc),
             "source_bytes_uploaded": False, "positive_ev_proven": False,
         }, sort_keys=True))
         return 2
