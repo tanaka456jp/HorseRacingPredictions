@@ -1,12 +1,14 @@
 name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
 
-# Default-branch registration only. Dispatch the reviewed research branch.
-# This main version never reads private data or processes a receipt.
+# Approved startup registration only; scheduled relay is restricted to 2026-12-08 JST.
+# Main never accesses NAR or private PC data. No rerun, no fallback, no retry.
 on:
+  schedule:
+    - cron: '27 12 8 12 *'
   workflow_dispatch:
     inputs:
       official_final_zip_filename:
-        description: "Exact official YYYYMMDD_UNIXEPOCH_race.zip in PC2 private postevent-inbox"
+        description: "Exact staged official ZIP name, or AUTO_OFFICIAL_FINAL for one approved request"
         type: string
         required: true
       preoff_receipt_run_id:
@@ -17,12 +19,75 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nar-one-day-relay-20261208-postevent
+  cancel-in-progress: false
+
 jobs:
   wrong-ref:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Reject default-branch execution
+      - name: Reject direct main execution
         run: |
-          echo 'Select feature/weekly-odds-free-note-20261021; this is a registration-only workflow.'
+          echo 'Select feature/weekly-odds-free-note-20261021; main is a registration/relay only.'
           exit 1
+  one-day-relay:
+    if: ${{ github.event_name == 'schedule' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch reviewed research tree once within approved JST window
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: feature/weekly-odds-free-note-20261021
+          REVIEWED_TREE: 2fe03dbb19a2e41aa732a03738ab2bfcbee57af8
+          TARGET: nar-pc2-catboost-postevent-metrics.yml
+          PREOFF: nar-pc2-future-catboost-preoff-freeze-receipt.yml
+          DAY_RANGE: '2026-12-07T15:00:00Z..2026-12-08T14:59:59Z'
+        run: |
+          set -euo pipefail
+          export TZ=Asia/Tokyo
+          if [[ "$(date +%F)" != "2026-12-08" ]]; then
+            echo 'ONE_DAY_RELAY_DATE_HOLD'
+            exit 0
+          fi
+          if [[ "$GITHUB_REPOSITORY" != "tanaka456jp/HorseRacingPredictions" || "$GITHUB_REF" != "refs/heads/main" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            echo 'ONE_DAY_RELAY_CONTEXT_HOLD'
+            exit 2
+          fi
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)"
+          tree="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.tree.sha)"
+          if [[ "$tree" != "$REVIEWED_TREE" ]]; then
+            echo 'ONE_DAY_RELAY_RESEARCH_TREE_CHANGED_HOLD'
+            exit 2
+          fi
+          clock="$(date +%H%M)"
+          if [[ "$clock" < "2127" || "$clock" > "2230" ]]; then
+            echo 'ONE_DAY_RELAY_TIME_WINDOW_HOLD'
+            exit 0
+          fi
+          previous="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$TARGET/runs" -f branch="$BRANCH" -f event=workflow_dispatch -f created="$DAY_RANGE" -f per_page=100 --jq .total_count)"
+          if [[ "$previous" != "0" ]]; then
+            echo 'ONE_DAY_RELAY_EXISTING_DISPATCH_HOLD'
+            exit 0
+          fi
+          response="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$PREOFF/runs" -f branch="$BRANCH" -f event=workflow_dispatch -f created="$DAY_RANGE" -f per_page=100)"
+          receipt_id="$(jq -er --arg head "$head" '
+            if .total_count == 1 and (.workflow_runs | length) == 1
+            then .workflow_runs[0] | select(.head_sha == $head and .run_attempt == 1 and .status == "completed" and .conclusion == "success") | .id
+            else empty end' <<< "$response")" || { echo 'ONE_DAY_RELAY_PREOFF_RUN_MISSING_OR_AMBIGUOUS_HOLD'; exit 2; }
+          if [[ ! "$receipt_id" =~ ^[1-9][0-9]{0,19}$ ]]; then
+            echo 'ONE_DAY_RELAY_RECEIPT_ID_HOLD'
+            exit 2
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$receipt_id/jobs?per_page=100" | jq -e '
+            .total_count == (.jobs | length) and
+            ([.jobs[] | select(.name == "github-hosted-preoff-blinded-receipt" and .conclusion == "success" and .status == "completed" and .runner_group_name == "GitHub Actions" and (.labels | index("ubuntu-latest")) != null and (.labels | index("self-hosted")) == null)] | length) == 1' >/dev/null || { echo 'ONE_DAY_RELAY_HOSTED_RECEIPT_HOLD'; exit 2; }
+          gh workflow run "$TARGET" --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f official_final_zip_filename=AUTO_OFFICIAL_FINAL -f preoff_receipt_run_id="$receipt_id"
+          echo 'ONE_DAY_POSTEVENT_DISPATCH_ACCEPTED_NOT_SETTLEMENT_PROOF'
