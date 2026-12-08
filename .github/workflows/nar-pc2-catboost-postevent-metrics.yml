@@ -1,10 +1,12 @@
 name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
 
-# Approved startup registration only; scheduled relay is restricted to 2026-12-08 JST.
+# Approved startup registration only; push relay is disarmed until a dated phase signal.
 # Main never accesses NAR or private PC data. No rerun, no fallback, no retry.
 on:
-  schedule:
-    - cron: '27 12 8 12 *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nar-pc2-catboost-postevent-metrics.yml'
   workflow_dispatch:
     inputs:
       official_final_zip_filename:
@@ -20,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nar-one-day-relay-20261208-postevent
+  group: nar-one-day-relay-20261209-postevent
   cancel-in-progress: false
 
 jobs:
@@ -34,7 +36,7 @@ jobs:
           echo 'Select feature/weekly-odds-free-note-20261021; main is a registration/relay only.'
           exit 1
   one-day-relay:
-    if: ${{ github.event_name == 'schedule' && github.run_attempt == 1 }}
+    if: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -47,16 +49,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: feature/weekly-odds-free-note-20261021
           REVIEWED_TREE: 2fe03dbb19a2e41aa732a03738ab2bfcbee57af8
+          ARMED_DATE: 'DISARMED'
           TARGET: nar-pc2-catboost-postevent-metrics.yml
           PREOFF: nar-pc2-future-catboost-preoff-freeze-receipt.yml
-          DAY_RANGE: '2026-12-07T15:00:00Z..2026-12-08T14:59:59Z'
+          DAY_RANGE: '2026-12-08T15:00:00Z..2026-12-09T14:59:59Z'
         run: |
           set -euo pipefail
           export TZ=Asia/Tokyo
-          if [[ "$(date +%F)" != "2026-12-08" ]]; then
-            echo 'ONE_DAY_RELAY_DATE_HOLD'
-            exit 0
-          fi
           if [[ "$GITHUB_REPOSITORY" != "tanaka456jp/HorseRacingPredictions" || "$GITHUB_REF" != "refs/heads/main" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
             echo 'ONE_DAY_RELAY_CONTEXT_HOLD'
             exit 2
@@ -67,8 +66,21 @@ jobs:
             echo 'ONE_DAY_RELAY_RESEARCH_TREE_CHANGED_HOLD'
             exit 2
           fi
+          if [[ "$ARMED_DATE" == "DISARMED" ]]; then
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$TARGET" --jq .state)"
+            if [[ "$state" != "active" ]]; then
+              echo 'ONE_DAY_RELAY_WORKFLOW_NOT_ACTIVE_HOLD'
+              exit 2
+            fi
+            echo 'ONE_DAY_RELAY_PUSH_PROBE_PASS_NO_DISPATCH_NO_PROVIDER'
+            exit 0
+          fi
+          if [[ "$ARMED_DATE" != "2026-12-09" || "$(date +%F)" != "$ARMED_DATE" ]]; then
+            echo 'ONE_DAY_RELAY_DATE_HOLD'
+            exit 0
+          fi
           clock="$(date +%H%M)"
-          if [[ "$clock" < "2127" || "$clock" > "2230" ]]; then
+          if [[ "$clock" < "2130" || "$clock" > "2245" ]]; then
             echo 'ONE_DAY_RELAY_TIME_WINDOW_HOLD'
             exit 0
           fi
