@@ -169,10 +169,26 @@ def validate_official_daily_race_zip(
             raise NarPreoffDailyHold("NAR_PREOFF_HORSE_DATE_MISMATCH")
         key = (row["競馬場"].strip(), row["レース番号"].strip())
         number = row["馬番"].strip()
-        if (key not in schedule or not number.isdecimal()
-                or not 1 <= int(number) <= 18 or not row["馬名"].strip()
-                or any((row.get(col) or "").strip() for col in _RESULT_HORSE_COLUMNS)):
-            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID")
+        if key not in schedule:
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_RACE_KEY_UNKNOWN")
+        if not number.isdecimal() or not 1 <= int(number) <= 18:
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_NUMBER_INVALID")
+        if not row["馬名"].strip():
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_NAME_EMPTY")
+        rank = row["着順"].strip()
+        if rank in {"取消", "出走取消", "除外", "競走除外"}:
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_RANK_SCRATCH_STATUS")
+        if rank in {"0", "00", "０", "００"}:
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_RANK_ZERO_PLACEHOLDER")
+        if rank:
+            raise NarPreoffDailyHold("NAR_PREOFF_HORSE_RANK_NONEMPTY")
+        for column, reason in (
+            ("タイム", "NAR_PREOFF_HORSE_TIME_NONEMPTY"),
+            ("着差", "NAR_PREOFF_HORSE_MARGIN_NONEMPTY"),
+            ("上がり3F", "NAR_PREOFF_HORSE_LAST3F_NONEMPTY"),
+        ):
+            if row[column].strip():
+                raise NarPreoffDailyHold(reason)
         counts.setdefault(key, set())
         if number in counts[key]:
             raise NarPreoffDailyHold("NAR_PREOFF_DUPLICATE_HORSE_NUMBER")
@@ -262,8 +278,46 @@ def request_official_daily_zip_once(
     return filename, blob
 
 
+def _quarantine_rejected_source(directory: Path, blob: bytes, observed: datetime,
+                                reason: str) -> None:
+    """Preserve bounded rejected bytes privately for offline diagnosis ONLY."""
+    if (not _safe_private_directory(directory) or type(blob) is not bytes
+            or not 32 <= len(blob) <= _MAX_COMPRESSED or not blob.startswith(b"PK\x03\x04")
+            or observed.utcoffset() is None or reason not in _STATIC_CAPTURE_REASONS):
+        raise NarPreoffDailyHold("NAR_PREOFF_REJECTED_SOURCE_QUARANTINE_HOLD")
+    quarantine = directory / "rejected-preoff-diagnostics"
+    quarantine.mkdir(exist_ok=True)
+    if not _safe_private_directory(quarantine):
+        raise NarPreoffDailyHold("NAR_PREOFF_REJECTED_SOURCE_QUARANTINE_HOLD")
+    day = observed.astimezone(_JST).date()
+    # One private rejected snapshot per date. No normal capture filename.
+    target = quarantine / f"{day:%Y%m%d}_rejected_diagnostic.zip"
+    metadata = quarantine / f"{day:%Y%m%d}_rejected_diagnostic_PRIVATE.json"
+    if target.exists() or target.is_symlink() or metadata.exists() or metadata.is_symlink():
+        raise NarPreoffDailyHold("NAR_PREOFF_REJECTED_SOURCE_QUARANTINE_HOLD")
+    salt = secrets.token_bytes(32)
+    record = {
+        "schema": "NAR.RejectedPreoffDiagnostic.v1",
+        "observed_utc": observed.astimezone(timezone.utc).isoformat(),
+        "reason": reason,
+        "salt_hex_PRIVATE": salt.hex(),
+        "salted_rejected_sha256_PRIVATE": sha256(
+            b"NAR_REJECTED_DIAGNOSTIC_V1\x00" + salt + blob
+        ).hexdigest(),
+        "forecast_use_permitted": False,
+        "upload_permitted": False,
+    }
+    for path, payload in ((target, blob),
+                          (metadata, json.dumps(record, sort_keys=True).encode("utf-8"))):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
 def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
-    """Single official fetch; persist ZIP privately only if ALL gates pass."""
+    """Single official fetch; rejected ZIPs are isolated, never forecast inputs."""
     day = now_utc.astimezone(_JST).date()
     if not directory.is_dir() or directory.is_symlink():
         raise NarPreoffDailyHold("NAR_PREOFF_PRIVATE_DIRECTORY_INVALID")
@@ -305,9 +359,14 @@ def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
         directory, "preoff", now_utc, max_bytes=_MAX_COMPRESSED,
     )
     after_download = datetime.now(timezone.utc)
-    audit = validate_official_daily_race_zip(
-        blob, race_day=day, host_captured_utc=after_download,
-    )
+    try:
+        audit = validate_official_daily_race_zip(
+            blob, race_day=day, host_captured_utc=after_download,
+        )
+    except NarPreoffDailyHold as exc:
+        _quarantine_rejected_source(directory, blob, after_download,
+                                    _static_capture_reason(exc))
+        raise
     stamp = after_download.strftime("%Y%m%dT%H%M%SZ")
     target = directory / f"{day:%Y%m%d}_{stamp}_race.zip"
     provenance = directory / f"{day:%Y%m%d}_{stamp}_private_provenance.json"
@@ -357,6 +416,16 @@ _STATIC_CAPTURE_REASONS = frozenset({
     "NAR_PREOFF_EXISTING_ZIP_HASH_MISMATCH",
     "NAR_PREOFF_HORSE_DATE_MISMATCH",
     "NAR_PREOFF_HORSE_RESULTS_OR_ROSTER_INVALID",
+    "NAR_PREOFF_HORSE_RACE_KEY_UNKNOWN",
+    "NAR_PREOFF_HORSE_NUMBER_INVALID",
+    "NAR_PREOFF_HORSE_NAME_EMPTY",
+    "NAR_PREOFF_HORSE_RANK_SCRATCH_STATUS",
+    "NAR_PREOFF_HORSE_RANK_ZERO_PLACEHOLDER",
+    "NAR_PREOFF_HORSE_RANK_NONEMPTY",
+    "NAR_PREOFF_HORSE_TIME_NONEMPTY",
+    "NAR_PREOFF_HORSE_MARGIN_NONEMPTY",
+    "NAR_PREOFF_HORSE_LAST3F_NONEMPTY",
+    "NAR_PREOFF_REJECTED_SOURCE_QUARANTINE_HOLD",
     "NAR_PREOFF_INCOMPLETE_RACE_ROSTER",
     "NAR_PREOFF_INVALID_OFF_TIME",
     "NAR_PREOFF_MULTIPLE_EXISTING_CAPTURES",
