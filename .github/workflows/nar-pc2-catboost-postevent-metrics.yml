@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nar-one-day-relay-20261210-postevent
+  group: nar-one-day-relay-20261212-postevent
   cancel-in-progress: false
 
 jobs:
@@ -52,7 +52,7 @@ jobs:
           ARMED_DATE: 'DISARMED'
           TARGET: nar-pc2-catboost-postevent-metrics.yml
           PREOFF: nar-pc2-future-catboost-preoff-freeze-receipt.yml
-          DAY_RANGE: '2026-12-09T15:00:00Z..2026-12-10T14:59:59Z'
+          DAY_RANGE: '2026-12-11T15:00:00Z..2026-12-12T14:59:59Z'
         run: |
           set -euo pipefail
           export TZ=Asia/Tokyo
@@ -75,12 +75,12 @@ jobs:
             echo 'ONE_DAY_RELAY_PUSH_PROBE_PASS_NO_DISPATCH_NO_PROVIDER'
             exit 0
           fi
-          if [[ "$ARMED_DATE" != "2026-12-10" || "$(date +%F)" != "$ARMED_DATE" ]]; then
+          if [[ "$ARMED_DATE" != "2026-12-12" || "$(date +%F)" != "$ARMED_DATE" ]]; then
             echo 'ONE_DAY_RELAY_DATE_HOLD'
             exit 0
           fi
           clock="$(date +%H%M)"
-          if [[ "$clock" < "2130" || "$clock" > "2245" ]]; then
+          if [[ "$clock" < "2130" || "$clock" > "2315" ]]; then
             echo 'ONE_DAY_RELAY_TIME_WINDOW_HOLD'
             exit 0
           fi
