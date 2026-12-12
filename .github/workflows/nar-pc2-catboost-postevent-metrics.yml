@@ -1,12 +1,13 @@
 name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
 
-# Approved startup registration only; push relay is disarmed until a dated phase signal.
-# Main never accesses NAR or private PC data. No rerun, no fallback, no retry.
+# Always postevent; offline by default, or explicitly authorize one final ZIP.
+# No wagering, polling, redirects or private upload.
 on:
   push:
-    branches: [main]
+    branches: ["feature/weekly-odds-free-note-20261021"]
     paths:
-      - '.github/workflows/nar-pc2-catboost-postevent-metrics.yml'
+      - ".github/workflows/nar-pc2-catboost-postevent-metrics.yml"
+      - "scripts/verify_nar_catboost_hosted_receipt.py"
   workflow_dispatch:
     inputs:
       official_final_zip_filename:
@@ -20,86 +21,162 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: nar-one-day-relay-20261213-postevent
+  group: nar-pc2-model-postevent-reconciliation
   cancel-in-progress: false
 
 jobs:
-  wrong-ref:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Reject direct main execution
-        run: |
-          echo 'Select feature/weekly-odds-free-note-20261021; main is a registration/relay only.'
-          exit 1
-  one-day-relay:
-    if: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
+  # Read-only regression against the original immutable December 12 receipt.
+  # Never calls NAR, accesses PC2, or issues another forecast receipt.
+  diagnose-original-hosted-receipt:
+    if: ${{ github.event_name == 'push' && github.repository == 'tanaka456jp/HorseRacingPredictions' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: write
     steps:
-      - name: Dispatch reviewed research tree once within approved JST window
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Diagnose original receipt without provider or private data access
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: feature/weekly-odds-free-note-20261021
-          REVIEWED_TREE: 327109935755f97789e92e04a9cdcfcf0f628391
-          ARMED_DATE: 'DISARMED'
-          TARGET: nar-pc2-catboost-postevent-metrics.yml
-          PREOFF: nar-pc2-future-catboost-preoff-freeze-receipt.yml
-          DAY_RANGE: '2026-12-12T15:00:00Z..2026-12-13T14:59:59Z'
+          RECEIPT_RUN_ID: '48898715291'
         run: |
           set -euo pipefail
-          export TZ=Asia/Tokyo
-          if [[ "$GITHUB_REPOSITORY" != "tanaka456jp/HorseRacingPredictions" || "$GITHUB_REF" != "refs/heads/main" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
-            echo 'ONE_DAY_RELAY_CONTEXT_HOLD'
+          python3 scripts/verify_nar_catboost_hosted_receipt.py >/dev/null
+          echo 'NAR_ORIGINAL_HOSTED_RECEIPT_READONLY_VERIFIED'
+  verify-hosted-receipt:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      receipt: ${{ steps.receipt.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve and validate GitHub Actions receipt only
+        id: receipt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT_RUN_ID: ${{ inputs.preoff_receipt_run_id }}
+        run: |
+          set -euo pipefail
+          receipt="$(python3 scripts/verify_nar_catboost_hosted_receipt.py)"
+          printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+  pc2-real-model-accuracy-and-return:
+    needs: verify-hosted-receipt
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: false
+      - name: Verify full private frozen denominator and read only authentic final ZIP
+        shell: powershell
+        env:
+          OFFICIAL_FINAL_FILENAME: ${{ inputs.official_final_zip_filename }}
+          NAR_HOSTED_RECEIPT_JSON: ${{ needs.verify-hosted-receipt.outputs.receipt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -cne 'DESKTOP-MVV1FD4' -or
+              $env:GITHUB_REPOSITORY -cne 'tanaka456jp/HorseRacingPredictions' -or
+              $env:GITHUB_REF_NAME -cne 'feature/weekly-odds-free-note-20261021' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch') {
+            Write-Host 'NAR_MODEL_POSTEVENT_PC2_CONTEXT_HOLD'
             exit 2
-          fi
-          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)"
-          tree="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.tree.sha)"
-          if [[ "$tree" != "$REVIEWED_TREE" ]]; then
-            echo 'ONE_DAY_RELAY_RESEARCH_TREE_CHANGED_HOLD'
+          }
+          $auto = $env:OFFICIAL_FINAL_FILENAME -ceq 'AUTO_OFFICIAL_FINAL'
+          if (-not $auto -and $env:OFFICIAL_FINAL_FILENAME -cnotmatch '^[0-9]{8}_[1-9][0-9]{8,12}_race\.zip$') {
+            Write-Host 'NAR_MODEL_POSTEVENT_SOURCE_FILENAME_INVALID'
             exit 2
-          fi
-          if [[ "$ARMED_DATE" == "DISARMED" ]]; then
-            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$TARGET" --jq .state)"
-            if [[ "$state" != "active" ]]; then
-              echo 'ONE_DAY_RELAY_WORKFLOW_NOT_ACTIVE_HOLD'
+          }
+          $env:PYTHONDONTWRITEBYTECODE = '1'
+          $env:PYTHONPATH = Join-Path (Get-Location).Path 'src'
+          $private = 'D:\Development\HorseRacingPredictions-PrivateReview'
+          $vpy = Join-Path $private 'nar-exploratory-venv\Scripts\python.exe'
+          $inbox = Join-Path $private 'nar-prospective-captures\postevent-inbox'
+          if (-not (Test-Path -LiteralPath $vpy -PathType Leaf)) {
+            Write-Host 'NAR_MODEL_POSTEVENT_RUNTIME_HOLD'
+            exit 2
+          }
+          if ($auto) {
+            $raw = @(& $vpy -B .\scripts\settle_future_nar_catboost_from_official_zip_private.py --private-root $private --capture-final-once 2>&1)
+          } else {
+            if (-not (Test-Path -LiteralPath $inbox -PathType Container) -or
+                ((Get-Item -LiteralPath $inbox -Force).Attributes -band
+                  [IO.FileAttributes]::ReparsePoint) -ne 0) {
+              Write-Host 'NAR_MODEL_POSTEVENT_PRIVATE_INBOX_HOLD'
               exit 2
-            fi
-            echo 'ONE_DAY_RELAY_PUSH_PROBE_PASS_NO_DISPATCH_NO_PROVIDER'
-            exit 0
-          fi
-          if [[ "$ARMED_DATE" != "2026-12-13" || "$(date +%F)" != "$ARMED_DATE" ]]; then
-            echo 'ONE_DAY_RELAY_DATE_HOLD'
-            exit 0
-          fi
-          clock="$(date +%H%M)"
-          if [[ "$clock" < "2130" || "$clock" > "2315" ]]; then
-            echo 'ONE_DAY_RELAY_TIME_WINDOW_HOLD'
-            exit 0
-          fi
-          previous="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$TARGET/runs" -f branch="$BRANCH" -f event=workflow_dispatch -f created="$DAY_RANGE" -f per_page=100 --jq .total_count)"
-          if [[ "$previous" != "0" ]]; then
-            echo 'ONE_DAY_RELAY_EXISTING_DISPATCH_HOLD'
-            exit 0
-          fi
-          response="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$PREOFF/runs" -f branch="$BRANCH" -f event=workflow_dispatch -f created="$DAY_RANGE" -f per_page=100)"
-          receipt_id="$(jq -er --arg head "$head" '
-            if .total_count == 1 and (.workflow_runs | length) == 1
-            then .workflow_runs[0] | select(.head_sha == $head and .run_attempt == 1 and .status == "completed" and .conclusion == "success") | .id
-            else empty end' <<< "$response")" || { echo 'ONE_DAY_RELAY_PREOFF_RUN_MISSING_OR_AMBIGUOUS_HOLD'; exit 2; }
-          if [[ ! "$receipt_id" =~ ^[1-9][0-9]{0,19}$ ]]; then
-            echo 'ONE_DAY_RELAY_RECEIPT_ID_HOLD'
+            }
+            $file = Join-Path $inbox $env:OFFICIAL_FINAL_FILENAME
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              Write-Host 'NAR_MODEL_POSTEVENT_OFFICIAL_FINAL_ZIP_NOT_STAGED_HOLD'
+              exit 2
+            }
+            $raw = @(& $vpy -B .\scripts\settle_future_nar_catboost_from_official_zip_private.py --private-root $private --final-official-daily-zip $file 2>&1)
+          }
+          if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
+            if ($raw.Count -eq 1) {
+              try {
+                $held = [string]$raw[0] | ConvertFrom-Json
+                if ($held.schema -ceq 'NAR.PC2.PosteventRealModelPaperAccuracyROI.v1' -and
+                    [string]$held.staticReason -cmatch '^NAR_MODEL_[A-Z0-9_]{1,100}$') {
+                  Write-Host ('NAR_MODEL_POSTEVENT_STATIC_HOLD=' + [string]$held.staticReason)
+                }
+              } catch { }
+            }
+            Write-Host 'NAR_MODEL_POSTEVENT_WHOLE_DAY_METRICS_HOLD'
             exit 2
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$receipt_id/jobs?per_page=100" | jq -e '
-            .total_count == (.jobs | length) and
-            ([.jobs[] | select(.name == "github-hosted-preoff-blinded-receipt" and .conclusion == "success" and .status == "completed" and .runner_group_name == "GitHub Actions" and (.labels | index("ubuntu-latest")) != null and (.labels | index("self-hosted")) == null)] | length) == 1' >/dev/null || { echo 'ONE_DAY_RELAY_HOSTED_RECEIPT_HOLD'; exit 2; }
-          gh workflow run "$TARGET" --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f official_final_zip_filename=AUTO_OFFICIAL_FINAL -f preoff_receipt_run_id="$receipt_id"
-          echo 'ONE_DAY_POSTEVENT_DISPATCH_ACCEPTED_NOT_SETTLEMENT_PROOF'
+          }
+          $d = [string]$raw[0] | ConvertFrom-Json
+          if ($d.schema -cne 'NAR.PC2.PosteventRealModelPaperAccuracyROI.v1' -or
+              $d.status -cne 'COMPLETE_DESCRIPTIVE_WIN_HITS_AND_PAPER_ROI_NO_EV_PROOF' -or
+              $d.frozen_race_denominator -le 0 -or
+              $d.fully_settled_races -ne $d.frozen_race_denominator -or
+              $d.top1_win_hits -lt 0 -or
+              $d.top1_win_hits -gt $d.frozen_race_denominator -or
+              $d.top3_numeric_podium_hits -gt 3*$d.frozen_race_denominator -or
+              $d.hypothetical_100_yen_win_stake -ne 100*$d.frozen_race_denominator -or
+              $d.hypothetical_official_return_yen -lt 0 -or
+              $null -eq $d.hypothetical_net_paper_roi -or
+              $d.three_of_five_feature_ablation -ne $true -or
+              $d.independent_prediction_receipt_checked -ne $false -or
+              $d.supplied_hosted_receipt_matches_private_forecast -ne $true -or
+              $d.private_source_or_predictions_uploaded -ne $false -or
+              $d.private_files_modified -ne $auto -or
+              $d.official_final_auto_capture -ne $auto -or
+              $d.real_wagers -ne 0 -or
+              $d.positive_ev_proven -ne $false) {
+            Write-Host 'NAR_MODEL_POSTEVENT_RESULT_SCHEMA_UNTRUSTED'
+            exit 2
+          }
+          [ordered]@{
+            schema = [string]$d.schema
+            status = [string]$d.status
+            model = 'NAR_2017_2021_CATBOOST_PARTIAL_3_OF_5'
+            frozenRaces = [int]$d.frozen_race_denominator
+            racesWithCompleteOfficialOutcome = [int]$d.fully_settled_races
+            ordinaryRaces = [int]$d.ordinary_fully_settled_races
+            racesWithExplicitDNF = [int]$d.races_with_explicit_dnf
+            racesWithNumericDeadHeat = [int]$d.races_with_numeric_dead_heat
+            top1WinHits = [int]$d.top1_win_hits
+            top1WinHitRate = [double]$d.top1_win_hit_rate
+            top3PodiumHits = [int]$d.top3_numeric_podium_hits
+            top3Precision = [double]$d.top3_numeric_podium_precision
+            outsiderTop3Hits = [int]$d.outsider_top3_hits
+            outsiderTop3HitRate = [double]$d.outsider_top3_hit_rate
+            hypotheticalPaperStakeJPY = [int]$d.hypothetical_100_yen_win_stake
+            hypotheticalOfficialReturnsJPY = [int]$d.hypothetical_official_return_yen
+            hypotheticalPaperNetROI = [double]$d.hypothetical_net_paper_roi
+            githubHostedBlindedReceiptMatched = $true
+            independentlyWitnessedPreoffForecast = $false
+            officialFinalAutoCapture = $auto
+            privateSourceUploaded = $false
+            actualBets = 0
+            positiveEVProven = $false
+          } | ConvertTo-Json -Compress
