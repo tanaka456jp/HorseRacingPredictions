@@ -61,3 +61,27 @@ def test_fail_closed(issue):
     with pytest.raises(ValueError):
         result=M.validate_hosted_run_receipt(run,job,log(r)*1 if issue!="duplicate" else log(r)+"\n"+log(r),run_id=42)
         M.match_private_receipt(frozen,{"blinded_digest":"a"*64},result)
+
+
+def test_cli_reports_only_allowlisted_diagnostic(monkeypatch, capsys):
+    monkeypatch.setenv("RECEIPT_RUN_ID", "42")
+    def bad_api(endpoint):
+        raise ValueError("RECEIPT_HOSTED_RUN_NOT_VERIFIED")
+    monkeypatch.setattr(M, "_api", bad_api)
+    assert M.main() == 2
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "NAR_GITHUB_HOSTED_RECEIPT_HOLD"
+    assert captured.err.strip() == (
+        "NAR_GITHUB_HOSTED_RECEIPT_STATIC_HOLD=RECEIPT_HOSTED_RUN_NOT_VERIFIED"
+    )
+
+
+def test_cli_never_reports_untrusted_error_payload(monkeypatch, capsys):
+    monkeypatch.setenv("RECEIPT_RUN_ID", "42")
+    def bad_api(endpoint):
+        raise ValueError("private raw response should not be logged")
+    monkeypatch.setattr(M, "_api", bad_api)
+    assert M.main() == 2
+    captured = capsys.readouterr()
+    assert "private raw response" not in captured.out + captured.err
+    assert "RECEIPT_UNCLASSIFIED_HOLD" in captured.err

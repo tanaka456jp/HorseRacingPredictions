@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 _REPO = "tanaka456jp/HorseRacingPredictions"
 _BRANCH = "feature/weekly-odds-free-note-20261021"
@@ -110,6 +111,37 @@ def _api(endpoint):
                                    encoding="utf-8", timeout=30)
 
 
+_STATIC_RECEIPT_REASONS = frozenset({
+    "RECEIPT_TIME_NAIVE",
+    "RECEIPT_CONTRACT_INVALID",
+    "RECEIPT_TOO_LATE_OR_WRONG_DAY",
+    "RECEIPT_HOSTED_RUN_NOT_VERIFIED",
+    "RECEIPT_LOG_TOO_LARGE",
+    "RECEIPT_LOG_MISSING_OR_AMBIGUOUS",
+    "RECEIPT_LOG_CHRONOLOGY_INVALID",
+    "RECEIPT_PRIVATE_FORECAST_MISMATCH",
+    "RECEIPT_RUN_ID_INVALID",
+    "RECEIPT_JOB_LIST_INCOMPLETE",
+    "RECEIPT_JOB_AMBIGUOUS",
+    "RECEIPT_JOB_ID_INVALID",
+})
+
+
+def _static_receipt_reason(exc):
+    # Never expose raw provider responses, exception payloads or credentials.
+    if isinstance(exc, ValueError) and str(exc) in _STATIC_RECEIPT_REASONS:
+        return str(exc)
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "RECEIPT_API_TIMEOUT"
+    if isinstance(exc, subprocess.CalledProcessError):
+        return "RECEIPT_API_COMMAND_FAILED"
+    if isinstance(exc, json.JSONDecodeError):
+        return "RECEIPT_API_JSON_INVALID"
+    if isinstance(exc, KeyError):
+        return "RECEIPT_REQUIRED_FIELD_MISSING"
+    return "RECEIPT_UNCLASSIFIED_HOLD"
+
+
 def main(*, workflow=_WORKFLOW, job_name=_JOB, schema=_SCHEMA,
          validator=_validate_receipt):
     try:
@@ -133,8 +165,10 @@ def main(*, workflow=_WORKFLOW, job_name=_JOB, schema=_SCHEMA,
                     schema=schema, validator=validator)
         print(json.dumps(r, sort_keys=True, separators=(",", ":")))
         return 0
-    except Exception:
+    except Exception as exc:
         print("NAR_GITHUB_HOSTED_RECEIPT_HOLD")
+        print("NAR_GITHUB_HOSTED_RECEIPT_STATIC_HOLD=" +
+              _static_receipt_reason(exc), file=sys.stderr)
         return 2
 
 

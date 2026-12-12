@@ -3,6 +3,11 @@ name: NAR PC2 CatBoost Real Forward Hit Rate & Paper ROI (PRIVATE POSTEVENT)
 # Always postevent; offline by default, or explicitly authorize one final ZIP.
 # No wagering, polling, redirects or private upload.
 on:
+  push:
+    branches: ["feature/weekly-odds-free-note-20261021"]
+    paths:
+      - ".github/workflows/nar-pc2-catboost-postevent-metrics.yml"
+      - "scripts/verify_nar_catboost_hosted_receipt.py"
   workflow_dispatch:
     inputs:
       official_final_zip_filename:
@@ -23,7 +28,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Read-only regression against the original immutable December 12 receipt.
+  # Never calls NAR, accesses PC2, or issues another forecast receipt.
+  diagnose-original-hosted-receipt:
+    if: ${{ github.event_name == 'push' && github.repository == 'tanaka456jp/HorseRacingPredictions' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Diagnose original receipt without provider or private data access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT_RUN_ID: '48898715291'
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_nar_catboost_hosted_receipt.py >/dev/null
+          echo 'NAR_ORIGINAL_HOSTED_RECEIPT_READONLY_VERIFIED'
   verify-hosted-receipt:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
