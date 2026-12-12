@@ -107,11 +107,51 @@ def match_private_receipt(frozen, doc, receipt):
 
 
 def _api(endpoint):
-    return subprocess.check_output(["gh", "api", endpoint], text=True,
-                                   encoding="utf-8", timeout=30)
+    prefix = f"repos/{_REPO}/actions/"
+    if re.fullmatch(re.escape(prefix) + r"runs/[1-9][0-9]{0,19}", endpoint):
+        phase = "RUN"
+    elif re.fullmatch(re.escape(prefix) + r"runs/[1-9][0-9]{0,19}/jobs\?per_page=100", endpoint):
+        phase = "JOBS"
+    elif re.fullmatch(re.escape(prefix) + r"jobs/[1-9][0-9]{0,19}/logs", endpoint):
+        phase = "LOG"
+    else:
+        raise ValueError("RECEIPT_API_ENDPOINT_INVALID")
+    if phase == "LOG":
+        # GitHub documents a 302 to a short-lived plain-text log URL.
+        # curl follows HTTPS only, with no --location-trusted: the GitHub
+        # Authorization header must not follow a cross-host redirect.
+        token = os.environ.get("GH_TOKEN")
+        if not token:
+            raise ValueError("RECEIPT_API_TOKEN_MISSING")
+        command = [
+            "curl", "--fail", "--silent", "--location", "--max-redirs", "2",
+            "--proto", "=https", "--proto-redir", "=https",
+            "--max-time", "25", "--max-filesize", "2000000",
+            "--header", "Accept: application/vnd.github+json",
+            "--header", "Authorization: Bearer " + token,
+            "--header", "X-GitHub-Api-Version: 2022-11-28",
+            "https://api.github.com/" + endpoint,
+        ]
+    else:
+        command = ["gh", "api", endpoint]
+    try:
+        return subprocess.check_output(command, text=True, encoding="utf-8",
+                                       stderr=subprocess.PIPE, timeout=30)
+    except subprocess.CalledProcessError:
+        raise ValueError("RECEIPT_API_" + phase + "_FAILED") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("RECEIPT_API_" + phase + "_TIMEOUT") from None
 
 
 _STATIC_RECEIPT_REASONS = frozenset({
+    "RECEIPT_API_ENDPOINT_INVALID",
+    "RECEIPT_API_TOKEN_MISSING",
+    "RECEIPT_API_RUN_FAILED",
+    "RECEIPT_API_RUN_TIMEOUT",
+    "RECEIPT_API_JOBS_FAILED",
+    "RECEIPT_API_JOBS_TIMEOUT",
+    "RECEIPT_API_LOG_FAILED",
+    "RECEIPT_API_LOG_TIMEOUT",
     "RECEIPT_TIME_NAIVE",
     "RECEIPT_CONTRACT_INVALID",
     "RECEIPT_TOO_LATE_OR_WRONG_DAY",

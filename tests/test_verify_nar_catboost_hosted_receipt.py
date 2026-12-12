@@ -85,3 +85,35 @@ def test_cli_never_reports_untrusted_error_payload(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "private raw response" not in captured.out + captured.err
     assert "RECEIPT_UNCLASSIFIED_HOLD" in captured.err
+
+
+
+@pytest.mark.parametrize("phase,suffix", [
+    ("RUN", "runs/42"), ("JOBS", "runs/42/jobs?per_page=100"),
+    ("LOG", "jobs/43/logs"),
+])
+def test_api_reports_stage_without_command_or_token_leak(phase, suffix, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "fictional-token")
+    def fail(command, **kwargs):
+        raise M.subprocess.CalledProcessError(1, command, stderr="private error")
+    monkeypatch.setattr(M.subprocess, "check_output", fail)
+    with pytest.raises(ValueError, match=f"^RECEIPT_API_{phase}_FAILED$"):
+        M._api(f"repos/{M._REPO}/actions/{suffix}")
+
+
+def test_log_api_follows_only_https_without_forwarding_credentials(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "fictional-token")
+    calls = []
+    def capture(command, **kwargs):
+        calls.append((command, kwargs))
+        return "fictional log"
+    monkeypatch.setattr(M.subprocess, "check_output", capture)
+    assert M._api(f"repos/{M._REPO}/actions/jobs/43/logs") == "fictional log"
+    command, kwargs = calls[0]
+    assert command[0] == "curl"
+    assert "--location" in command and "--location-trusted" not in command
+    assert command[command.index("--proto-redir") + 1] == "=https"
+    assert command[command.index("--max-filesize") + 1] == "2000000"
+    assert kwargs["stderr"] == M.subprocess.PIPE
+    with pytest.raises(ValueError, match="ENDPOINT_INVALID"):
+        M._api("https://example.invalid/")
