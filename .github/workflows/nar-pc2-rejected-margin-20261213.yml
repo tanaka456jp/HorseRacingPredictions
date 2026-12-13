@@ -1,0 +1,31 @@
+name: NAR PC2 rejected December 13 margin read-only diagnosis
+on:
+  push:
+    branches: ['diagnostic/nar-preoff-margin-20261213']
+    paths:
+      - '.github/workflows/nar-pc2-rejected-margin-20261213.yml'
+permissions:
+  contents: read
+concurrency:
+  group: nar-rejected-margin-20261213
+  cancel-in-progress: false
+jobs:
+  aggregate-only:
+    if: ${{ github.repository == 'tanaka456jp/HorseRacingPredictions' && github.run_attempt == 1 && github.event_name == 'push' }}
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: false
+      - name: Inspect only the fixed rejected snapshot with no provider access
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -cne 'DESKTOP-MVV1FD4' -or $env:GITHUB_REF_NAME -cne 'diagnostic/nar-preoff-margin-20261213') { exit 2 }
+          $env:PYTHONDONTWRITEBYTECODE = '1'
+          $vpy = 'D:\Development\HorseRacingPredictions-PrivateReview\nar-exploratory-venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $vpy -PathType Leaf)) { exit 2 }
+          & $vpy -B .\scripts\diagnose_nar_rejected_margin_20261213.py
+          exit $LASTEXITCODE
