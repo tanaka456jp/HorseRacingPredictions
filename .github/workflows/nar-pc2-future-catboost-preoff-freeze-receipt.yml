@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: feature/weekly-odds-free-note-20261021
           REVIEWED_TREE: 327109935755f97789e92e04a9cdcfcf0f628391
-          ARMED_DATE: 'DISARMED'
+          ARMED_DATE: '2026-12-13'
           TARGET: nar-pc2-future-catboost-preoff-freeze-receipt.yml
           PREOFF: nar-pc2-future-catboost-preoff-freeze-receipt.yml
           DAY_RANGE: '2026-12-12T15:00:00Z..2026-12-13T14:59:59Z'
