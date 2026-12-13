@@ -31,6 +31,17 @@ _MAX_UNCOMPRESSED = 32 * 1024 * 1024
 _MIN_LEAD = timedelta(minutes=10)
 _CSV_NAMES = {"racelist", "horselist", "payback"}
 _RESULT_HORSE_COLUMNS = ("着順", "タイム", "着差", "上がり3F")
+# NAR official meaning: https://www.keiba.go.jp/beginner/step2.html
+# The 2026-12-13 private snapshot had three explicit nonstarter labels in margin.
+# Accept only those exact labels and only with all other result fields blank.
+_NONSTARTER_LABELS = {"取消": "cancelled", "出走取消": "cancelled",
+                      "除外": "excluded", "競走除外": "excluded"}
+
+
+def preoff_nonstarter(row):
+    return (_NONSTARTER_LABELS.get(row["着差"].strip())
+            if not any(row[k].strip() for k in ("着順", "タイム", "上がり3F"))
+            else None)
 _RESULT_RACE_PREFIXES = ("上がり", "ハロンタイム", "コーナー通過順")
 
 
@@ -54,6 +65,7 @@ class NarPreoffDailyAudit:
     before_off_forecast_exists: bool = False
     real_wagers_placed: bool = False
     positive_expected_value_demonstrated: bool = False
+    known_nonstarters: int = 0
 
 
 def _rows(data: bytes, required: set[str]) -> list[dict[str, str]]:
@@ -81,6 +93,7 @@ def _rows(data: bytes, required: set[str]) -> list[dict[str, str]]:
 
 def validate_official_daily_race_zip(
     blob: bytes, *, race_day: date, host_captured_utc: datetime,
+    allow_known_nonstarters: bool = False,
 ) -> NarPreoffDailyAudit:
     """Validate DAILY input before any outcome can have occurred.
 
@@ -162,6 +175,7 @@ def validate_official_daily_race_zip(
     if captured + _MIN_LEAD >= earliest:
         raise NarPreoffDailyHold("NAR_PREOFF_NOT_EARLY_ENOUGH")
     counts = {}
+    nonstarters = {}
     for row in horse_rows:
         if row["競馬場"].strip().startswith("帯広"):
             continue
@@ -188,7 +202,11 @@ def validate_official_daily_race_zip(
             ("上がり3F", "NAR_PREOFF_HORSE_LAST3F_NONEMPTY"),
         ):
             if row[column].strip():
-                raise NarPreoffDailyHold(reason)
+                if (column == "着差" and allow_known_nonstarters is True
+                        and preoff_nonstarter(row) is not None):
+                    nonstarters.setdefault(key, set()).add(number)
+                else:
+                    raise NarPreoffDailyHold(reason)
         counts.setdefault(key, set())
         if number in counts[key]:
             raise NarPreoffDailyHold("NAR_PREOFF_DUPLICATE_HORSE_NUMBER")
@@ -197,7 +215,10 @@ def validate_official_daily_race_zip(
         len(counts[k]) != total for k, (total, _) in schedule.items()
     ):
         raise NarPreoffDailyHold("NAR_PREOFF_INCOMPLETE_RACE_ROSTER")
+    if any(len(counts[k]) - len(nonstarters.get(k, set())) < 4 for k in counts):
+        raise NarPreoffDailyHold("NAR_PREOFF_INCOMPLETE_RACE_ROSTER")
     return NarPreoffDailyAudit(
+        known_nonstarters=sum(map(len, nonstarters.values())),
         race_day_jst=race_day.isoformat(), flat_races=len(schedule),
         out_of_scope_banei_races=banei_count,
         registered_horses=sum(map(len, counts.values())),
@@ -350,6 +371,7 @@ def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
         )
         verified = validate_official_daily_race_zip(
             source, race_day=day, host_captured_utc=originally_observed,
+            allow_known_nonstarters=True,
         )
         if (verified.earliest_off_utc != metadata["earliest_off_utc"]
                 or verified.flat_races != metadata["race_count"]):
@@ -362,6 +384,7 @@ def capture_once(*, directory: Path, now_utc: datetime) -> NarPreoffDailyAudit:
     try:
         audit = validate_official_daily_race_zip(
             blob, race_day=day, host_captured_utc=after_download,
+            allow_known_nonstarters=True,
         )
     except NarPreoffDailyHold as exc:
         _quarantine_rejected_source(directory, blob, after_download,

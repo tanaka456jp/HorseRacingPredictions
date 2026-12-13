@@ -23,6 +23,7 @@ import pandas as pd
 
 from capture_nar_official_daily_preoff_once import (
     _JST, _rows, validate_official_daily_race_zip, NarPreoffDailyHold,
+    preoff_nonstarter,
 )
 from freeze_nar_official_daily_baseline import _record
 from horse_racing_predictions.nar_private_dual_model_loader import (
@@ -47,6 +48,7 @@ def partial_preoff_features(blob: bytes, *, race_day: date,
     """Extract only verifiable, currently available pre-off career totals."""
     audit = validate_official_daily_race_zip(
         blob, race_day=race_day, host_captured_utc=captured_utc,
+        allow_known_nonstarters=True,
     )
     with ZipFile(BytesIO(blob)) as archive:
         code = race_day.strftime("%Y%m%d")
@@ -55,6 +57,7 @@ def partial_preoff_features(blob: bytes, *, race_day: date,
         })
         horses = _rows(archive.read(f"{code}_horselist.csv"), {
             "競馬場", "競走年月日", "レース番号", "馬番", "馬名", "全成績",
+            "着順", "タイム", "着差", "上がり3F",
         })
     off = {}
     for race in races:
@@ -84,6 +87,8 @@ def partial_preoff_features(blob: bytes, *, race_day: date,
         if rid not in off or key in seen:
             raise NarPreoffDailyHold("NAR_PARTIAL_DUPLICATE_OR_UNKNOWN_RUNNER")
         seen.add(key)
+        if preoff_nonstarter(row) is not None:
+            continue
         starts, wins, podiums = _record(row)
         records.append({
             "race_id": rid, "horse_id": horse,
@@ -94,12 +99,14 @@ def partial_preoff_features(blob: bytes, *, race_day: date,
             "days_since_last_start": float("nan"),
         })
     frame = pd.DataFrame.from_records(records)
-    if (len(frame) != audit.registered_horses
+    if (len(seen) != audit.registered_horses
+            or len(frame) != audit.registered_horses - audit.known_nonstarters
             or not set(frame["race_id"]) == set(off)):
         raise NarPreoffDailyHold("NAR_PARTIAL_ROSTER_COVERAGE_MISMATCH")
     return frame, off, {
         "races": audit.flat_races,
-        "runners": audit.registered_horses,
+        "runners": len(frame),
+        "known_nonstarters": audit.known_nonstarters,
         "observed_feature_count": 3,
         "unavailable_feature_count": 2,
     }
@@ -173,7 +180,8 @@ def freeze_private_from_saved_daily(root: Path, *, generated_utc: datetime,
     if observed.utcoffset() is None or observed > generated_utc:
         raise ValueError("NAR_PARTIAL_SOURCE_CHRONOLOGY_INVALID")
     # Reject stale source before loading the native models.
-    audit = validate_official_daily_race_zip(blob, race_day=day, host_captured_utc=observed)
+    audit = validate_official_daily_race_zip(blob, race_day=day, host_captured_utc=observed,
+                                              allow_known_nonstarters=True)
     earliest = datetime.fromisoformat(audit.earliest_off_utc.replace("Z", "+00:00"))
     if generated_utc + timedelta(minutes=10) >= earliest:
         raise ValueError("NAR_PARTIAL_PREOFF_DEADLINE_PASSED")

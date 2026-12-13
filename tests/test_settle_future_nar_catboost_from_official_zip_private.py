@@ -276,3 +276,68 @@ def test_auto_final_invalid_download_is_not_persisted(tmp_path, monkeypatch, iss
         M.capture_final_once(tmp_path, receipt, now_utc=observed)
     assert calls == [1]
     assert not list(final.parent.iterdir())
+
+
+def _with_known_nonstarter(blob, *, final=False, label="取消", missing=False,
+                           conflicting=False, margin=""):
+    out=BytesIO()
+    with ZipFile(BytesIO(blob)) as zin, ZipFile(out,"w") as zout:
+        for name in zin.namelist():
+            raw=zin.read(name)
+            if name.endswith("_racelist.csv"):
+                rows=list(csv.DictReader(StringIO(raw.decode("utf-8-sig"))))
+                rows[0]["頭数"]="5"
+                raw=_csv(rows)
+            elif name.endswith("_horselist.csv"):
+                rows=list(csv.DictReader(StringIO(raw.decode("utf-8-sig"))))
+                if not missing:
+                    extra=dict(rows[0], 馬番="5", 馬名="架空馬1-5")
+                    if final:
+                        extra["着順"]="1" if conflicting else label
+                    else:
+                        extra["着差"]=label
+                    rows.append(extra)
+                raw=_csv(rows)
+            zout.writestr(name,raw)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("label", ["取消","出走取消","除外","競走除外"])
+def test_known_nonstarter_before_off_keeps_all_races_and_never_selects(label):
+    pre=_with_known_nonstarter(fictional_daily_zip(),label=label)
+    frozen,counts=F.freeze_partial_from_official_source(
+        pre,day=DAY,observed_utc=OBS,generated_utc=GEN,loaded=fake_model())
+    assert counts["races"] == 2 and counts["runners"] == 8
+    assert counts["known_nonstarters"] == 1
+    assert all("5" not in r.roster for r in frozen.races)
+    final=_with_known_nonstarter(completed_zip(),final=True,label=label)
+    outcomes=M._model_final_outcomes(pre,final,day=DAY,races=frozen.races)
+    result=M._score_resolved_nar(frozen,outcomes)
+    assert result.frozen_races == result.outcome_complete_races == 2
+    assert result.stake_yen == 200
+
+
+@pytest.mark.parametrize("issue", ["missing","conflicting","changed_status"])
+def test_known_nonstarter_final_must_be_explicitly_reconciled(issue):
+    pre=_with_known_nonstarter(fictional_daily_zip())
+    frozen,_=F.freeze_partial_from_official_source(
+        pre,day=DAY,observed_utc=OBS,generated_utc=GEN,loaded=fake_model())
+    final=_with_known_nonstarter(completed_zip(),final=True,
+        missing=issue=="missing", conflicting=issue=="conflicting",
+        label="除外" if issue=="changed_status" else "取消")
+    with pytest.raises(M.PrivateNarSettlementHold,match="KNOWN_NONSTARTER_FINAL"):
+        M._model_final_outcomes(pre,final,day=DAY,races=frozen.races)
+
+
+@pytest.mark.parametrize("label", ["0","1/2","中止","不明"])
+def test_nonstarter_exception_does_not_accept_unknown_margin(label):
+    pre=_with_known_nonstarter(fictional_daily_zip(),label=label)
+    with pytest.raises(ValueError,match="HORSE_MARGIN_NONEMPTY"):
+        F.partial_preoff_features(pre,race_day=DAY,captured_utc=OBS)
+
+
+def test_known_nonstarter_does_not_allow_less_than_four_active():
+    from test_nar_preoff_rejected_source_diagnostics import _changed_horse
+    with pytest.raises(ValueError,match="INCOMPLETE_RACE_ROSTER"):
+        F.partial_preoff_features(_changed_horse("着差","取消"),
+                                  race_day=DAY,captured_utc=OBS)

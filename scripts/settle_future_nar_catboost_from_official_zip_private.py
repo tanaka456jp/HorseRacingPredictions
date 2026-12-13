@@ -22,7 +22,7 @@ from zipfile import BadZipFile, ZipFile
 
 from capture_nar_official_daily_preoff_once import (
     _JST, _rows, _safe_private_directory, request_official_daily_zip_once,
-    validate_official_daily_race_zip,
+    validate_official_daily_race_zip, preoff_nonstarter, _NONSTARTER_LABELS,
 )
 from score_prospective_dual_model_private import load_verified_private_forecast
 from verify_nar_catboost_hosted_receipt import match_private_receipt
@@ -113,14 +113,24 @@ def _model_final_outcomes(
     if len(expected) != len(races):
         raise PrivateNarSettlementHold("NAR_MODEL_DUPLICATE_FROZEN_RACE")
     original_names = {}
+    original_nonstarters = {}
+    all_original_keys = set()
     for row in before["horses"]:
         if row["競馬場"].strip().startswith("帯広"):
             continue
         rid = _rid(row, day)
         number = row["馬番"].strip()
         key = (rid, number)
-        if (rid not in expected or number not in expected[rid].roster
-                or key in original_names or not row["馬名"].strip()):
+        if rid not in expected or key in all_original_keys or not row["馬名"].strip():
+            raise PrivateNarSettlementHold("NAR_MODEL_ORIGINAL_ROSTER_CHANGED")
+        all_original_keys.add(key)
+        excluded = preoff_nonstarter(row)
+        if excluded is not None:
+            if number in expected[rid].roster:
+                raise PrivateNarSettlementHold("NAR_MODEL_ORIGINAL_ROSTER_CHANGED")
+            original_nonstarters[key] = (row["馬名"].strip(), excluded)
+            continue
+        if number not in expected[rid].roster:
             raise PrivateNarSettlementHold("NAR_MODEL_ORIGINAL_ROSTER_CHANGED")
         original_names[key] = row["馬名"].strip()
     if (len(original_names) != sum(len(r.roster) for r in races)
@@ -137,12 +147,25 @@ def _model_final_outcomes(
     if final_races != set(expected):
         raise PrivateNarSettlementHold("NAR_MODEL_FINAL_CALENDAR_MISSING")
     finishes = {}
+    verified_nonstarters = set()
     for row in after["horses"]:
         if row["競馬場"].strip().startswith("帯広"):
             continue
         rid = _rid(row, day)
         number = row["馬番"].strip()
         key = (rid, number)
+        if key in original_nonstarters:
+            name, status = original_nonstarters[key]
+            rank = row["着順"].strip()
+            margin = row.get("着差", "").strip()
+            explicit = _NONSTARTER_LABELS.get(rank) if rank else _NONSTARTER_LABELS.get(margin)
+            if (key in verified_nonstarters or row["馬名"].strip() != name
+                    or explicit != status
+                    or (rank and margin and _NONSTARTER_LABELS.get(margin) != status)
+                    or row.get("タイム", "").strip() or row.get("上がり3F", "").strip()):
+                raise PrivateNarSettlementHold("NAR_MODEL_KNOWN_NONSTARTER_FINAL_MISMATCH")
+            verified_nonstarters.add(key)
+            continue
         if (key not in original_names or
                 original_names[key] != row["馬名"].strip() or
                 number in finishes.setdefault(rid, {})):
@@ -154,6 +177,8 @@ def _model_final_outcomes(
             finishes[rid][number] = int(rank)
         else:
             raise PrivateNarSettlementHold("NAR_MODEL_NON_NUMERIC_OR_AMBIGUOUS_FINISH")
+    if verified_nonstarters != set(original_nonstarters):
+        raise PrivateNarSettlementHold("NAR_MODEL_KNOWN_NONSTARTER_FINAL_MISSING")
     for rid, race in expected.items():
         if (set(finishes.get(rid, {})) != set(race.roster)
                 or not _valid_ranks(finishes[rid])):
@@ -304,10 +329,11 @@ def score_private_postevent_zip(
     )
     audit = validate_official_daily_race_zip(
         preoff_blob, race_day=day, host_captured_utc=original_time,
+        allow_known_nonstarters=True,
     )
     if (frozen.source_asof_utc != original_time.astimezone(timezone.utc).isoformat()
             or len(frozen.races) != audit.flat_races
-            or sum(len(r.roster) for r in frozen.races) != audit.registered_horses):
+            or sum(len(r.roster) for r in frozen.races) != audit.registered_horses - audit.known_nonstarters):
         raise PrivateNarSettlementHold("NAR_MODEL_FROZEN_SOURCE_CHRONOLOGY_CONFLICT")
     outcomes = _model_final_outcomes(
         preoff_blob, final_zip_path.read_bytes(),
