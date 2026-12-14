@@ -1,14 +1,9 @@
 name: NAR PC2 Future CatBoost 3-of-5 Preoff Freeze + Independent Receipt
 
-# Push uses existing local archives or one already user-staged manual ZIP. Explicit workflow_dispatch may
-# request ONE permission-checked official NAR DAILY race ZIP before off.
+# Explicit workflow_dispatch only: code pushes must not enqueue a time-sensitive PC2 job.
+# An authorized dispatch may request ONE permission-checked official NAR DAILY race ZIP before off.
 # No JRA-VAN, odds polling, historical holdout access, wagering or raw upload.
 on:
-  push:
-    branches: ["feature/weekly-odds-free-note-20261021"]
-    paths:
-      - ".github/workflows/nar-pc2-future-catboost-preoff-freeze-receipt.yml"
-      - "scripts/freeze_nar_partial_catboost_daily_private.py"
   workflow_dispatch:
     inputs:
       single_official_roster_download_authorized:
