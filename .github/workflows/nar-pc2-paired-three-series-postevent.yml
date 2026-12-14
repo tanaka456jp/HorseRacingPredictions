@@ -1,0 +1,136 @@
+name: NAR PC2 Paired Three-Series Official Outcome Measurement
+
+on:
+  workflow_dispatch:
+    inputs:
+      official_final_zip_filename:
+        description: "Original official final ZIP filename already staged privately on PC2"
+        type: string
+        required: true
+      preoff_receipt_run_id:
+        description: "Original successful paired preoff receipt Actions run ID"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nar-pc2-paired-postevent
+  cancel-in-progress: false
+
+jobs:
+  verify-hosted-paired-receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      receipt: ${{ steps.verify.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read original Actions metadata and timestamped receipt log
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT_RUN_ID: ${{ inputs.preoff_receipt_run_id }}
+        run: |
+          set -euo pipefail
+          receipt="$(python3 scripts/verify_nar_paired_hosted_receipt.py)"
+          printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+
+  pc2-paired-official-measurement:
+    needs: verify-hosted-paired-receipt
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: false
+      - name: Match authenticated receipt to private forecast and settle all series
+        shell: powershell
+        env:
+          OFFICIAL_FINAL_FILENAME: ${{ inputs.official_final_zip_filename }}
+          NAR_PAIRED_RECEIPT_JSON: ${{ needs.verify-hosted-paired-receipt.outputs.receipt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -cne 'DESKTOP-MVV1FD4' -or
+              $env:GITHUB_REPOSITORY -cne 'tanaka456jp/HorseRacingPredictions' -or
+              $env:GITHUB_REF_NAME -cne 'feature/weekly-odds-free-note-20261021' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:OFFICIAL_FINAL_FILENAME -cnotmatch '^[0-9]{8}_[1-9][0-9]{8,12}_race\.zip$') {
+            Write-Host 'PAIRED_POSTEVENT_CONTEXT_HOLD'
+            exit 2
+          }
+          $private = 'D:\Development\HorseRacingPredictions-PrivateReview'
+          $vpy = Join-Path $private 'nar-exploratory-venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $vpy -PathType Leaf)) {
+            Write-Host 'PAIRED_POSTEVENT_RUNTIME_HOLD'
+            exit 2
+          }
+          $env:PYTHONDONTWRITEBYTECODE = '1'
+          $env:PYTHONPATH = Join-Path (Get-Location).Path 'src'
+          $raw = @(& $vpy -B .\scripts\settle_nar_paired_three_series_private.py --private-root $private --final-filename $env:OFFICIAL_FINAL_FILENAME 2>&1)
+          if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {
+            Write-Host 'PAIRED_POSTEVENT_WHOLE_COHORT_HOLD'
+            exit 2
+          }
+          try {
+            $d = [string]$raw[0] | ConvertFrom-Json
+            if ($d.schema -cne 'NAR.PC2.PairedThreeSeriesSettlement.v1' -or
+                $d.status -cne 'COMPLETE_DESCRIPTIVE_RECEIPT_MATCH_ONLY' -or
+                $d.supplied_receipt_matches -ne $true -or
+                $d.independent_receipt_origin_verified -ne $false -or
+                $d.independent_source_authentication -ne $false -or
+                $d.actual_bets -ne 0 -or $d.raw_source_uploaded -ne $false -or
+                $d.positive_ev_proven -ne $false -or
+                [int]$d.frozen_races -lt 1 -or [int]$d.frozen_races -gt 300 -or
+                $d.frozen_races -ne $d.settled_races -or
+                [string]$d.race_day_jst -cnotmatch '^\d{4}-\d\d-\d\d$') {
+              throw 'UNTRUSTED'
+            }
+            $n = [int]$d.frozen_races
+            $safe = [ordered]@{}
+            foreach ($name in @('fixed_career_baseline', 'catboost_3_of_5', 'catboost_reviewed_5_feature')) {
+              $t = $d.series.$name
+              if ($null -eq $t -or $null -eq $t.win_hits -or
+                  $null -eq $t.podium_hits -or $null -eq $t.outsider_hits -or
+                  $null -eq $t.paper_return_yen -or
+                  $t.win_hits -lt 0 -or $t.win_hits -gt $n -or
+                  $t.podium_hits -lt 0 -or $t.podium_hits -gt 3*$n -or
+                  $t.outsider_hits -lt 0 -or $t.outsider_hits -gt $n -or
+                  $t.paper_stake_yen -ne 100*$n -or
+                  $t.paper_return_yen -lt 0 -or $t.paper_return_yen -gt 500000*$n) {
+                throw 'UNTRUSTED_SERIES'
+              }
+              $safe[$name] = [ordered]@{
+                winHits = [int]$t.win_hits
+                winHitRate = [double]$t.win_hits/$n
+                podiumHits = [int]$t.podium_hits
+                podiumPrecision = [double]$t.podium_hits/(3*$n)
+                outsiderHits = [int]$t.outsider_hits
+                outsiderHitRate = [double]$t.outsider_hits/$n
+                paperStakeJPY = 100*$n
+                paperReturnJPY = [int64]$t.paper_return_yen
+                grossPaperReturnRatio = [double]$t.paper_return_yen/(100*$n)
+              }
+            }
+            [ordered]@{
+              schema = 'NAR.PC2.PairedHostedWitnessedDescriptive.v1'
+              raceDayJST = [string]$d.race_day_jst
+              frozenRaces = $n
+              settledRaces = $n
+              series = $safe
+              githubHostedReceiptOriginAndDigestMatched = $true
+              independentSourceAuthentication = $false
+              actualBets = 0
+              positiveEVProven = $false
+              privateSourceUploaded = $false
+            } | ConvertTo-Json -Depth 5 -Compress
+          } catch {
+            Write-Host 'PAIRED_POSTEVENT_AGGREGATE_INVALID_HOLD'
+            exit 2
+          }
