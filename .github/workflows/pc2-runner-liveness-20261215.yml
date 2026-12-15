@@ -1,0 +1,25 @@
+name: PC2 runner liveness (no data access)
+on:
+  push:
+    branches: [diagnostic/pc2-runner-liveness-20261215]
+    paths: [.github/workflows/pc2-runner-liveness-20261215.yml]
+permissions: {}
+concurrency:
+  group: pc2-runner-liveness-20261215
+  cancel-in-progress: false
+jobs:
+  liveness:
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 1
+    steps:
+      - name: Verify expected host and clock without reading files or calling providers
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'tanaka456jp/HorseRacingPredictions' -or
+              $env:GITHUB_REF_NAME -cne 'diagnostic/pc2-runner-liveness-20261215' -or
+              $env:COMPUTERNAME -cne 'DESKTOP-MVV1FD4') {
+            Write-Host 'PC2_LIVENESS_WRONG_CONTEXT_HOLD'
+            exit 2
+          }
+          Write-Host 'PC2_LIVENESS_PASS_NO_CHECKOUT_NO_PROVIDER_NO_PRIVATE_DATA'
