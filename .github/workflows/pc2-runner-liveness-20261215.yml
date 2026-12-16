@@ -22,4 +22,5 @@ jobs:
             Write-Host 'PC2_LIVENESS_WRONG_CONTEXT_HOLD'
             exit 2
           }
+          Write-Host ('PC2_LIVENESS_HOST_UTC=' + [DateTime]::UtcNow.ToString('o'))
           Write-Host 'PC2_LIVENESS_PASS_NO_CHECKOUT_NO_PROVIDER_NO_PRIVATE_DATA'
