@@ -100,6 +100,30 @@ class AtomicShadowLedgerTests(unittest.TestCase):
         with sqlite3.connect(self.path) as other:
             self.assertEqual(other.execute("SELECT COUNT(*) FROM shadow_rows WHERE finish_position IS NOT NULL").fetchone()[0],1)
 
+    def test_uncertain_numeric_result_does_not_update_earlier_rows(self):
+        self.ledger.record_predictions(_predictions())
+        for field, value in (("finish_position", "2.9"), ("post_position", "2.1"),
+                             ("finish_position", "2.0000000000000001"),
+                             ("finish_position", True), ("post_position", False),
+                             ("finish_position", "Infinity"), ("finish_position", "9223372036854775808")):
+            with self.subTest(field=field, value=value):
+                update = _results().astype({field: object})
+                update.loc[1, field] = value
+                with self.assertRaisesRegex(ValueError, "invalid integral shadow result field: " + field):
+                    self.ledger.record_results(update)
+                self.assertTrue(self.ledger.cumulative_frame()["finish_position"].isna().all())
+
+    def test_integer_strings_and_nonfinish_labels(self):
+        self.ledger.record_predictions(_predictions())
+        update = pd.DataFrame([
+            {"race_id": "R1", "post_position": "1.0", "finish_position": "1.000"},
+            {"race_id": "R1", "post_position": "2", "finish_position": "SCRATCHED"},
+        ])
+        self.assertEqual(self.ledger.record_results(update), 1)
+        self.assertEqual(self.ledger.record_results(update), 0)
+        self.assertEqual(self.ledger.pending_race_ids(), ["R1"])
+        self.assertEqual(self.ledger.cumulative_frame().loc[0, "finish_position"], 1)
+
 
 if __name__=="__main__":
     unittest.main()

@@ -1,0 +1,22 @@
+{
+  "scheduled_for": "2026-12-19T21:05:00Z",
+  "started_utc": "2026-12-19T21:05:41.433Z",
+  "prepublish_check_utc": "2026-12-19T21:07:09.128Z",
+  "prepublish_elapsed_seconds": 87.695,
+  "base": "95fb4e8352b7bf49fd356828cb8b425ea4e2fbb1",
+  "scope": "offline synthetic paper SQLite only",
+  "linux_test_methods": 4,
+  "invalid_controls": 7,
+  "raw_parser_contrasts": 8,
+  "baseline_wrong_write": "2.9 entered as 2",
+  "provider_calls": 0,
+  "actions_started": 0,
+  "betting_orders": 0,
+  "equity_orders": 0,
+  "working_tree_authority": "DEDICATED_BRANCH_ONLY",
+  "preoff": "NOT_VERIFIED",
+  "official_settlement": "NOT_RUN",
+  "windows": "NOT_RUN",
+  "shared_usage": "UNCONFIRMED",
+  "external_delegation": 0
+}

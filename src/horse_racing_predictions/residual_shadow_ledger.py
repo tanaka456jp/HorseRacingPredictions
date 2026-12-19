@@ -1,11 +1,33 @@
 from __future__ import annotations
 
+import re
 import sqlite3
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pandas as pd
 
 from .residual_v12_shadow import evaluate_shadow_results
+
+
+_POSITION_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
+_NONFINITE = {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
+
+
+def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -> int | None:
+    """Keep exact integral fields; non-numeric finish labels remain unsettled."""
+    if not pd.api.types.is_bool(value):
+        text = str(value).strip()
+        try:
+            number = Decimal(text) if _POSITION_NUMBER.fullmatch(text) or text.lower() in _NONFINITE else None
+        except InvalidOperation:
+            number = None
+        if number is None or number.is_nan():
+            if missing_allowed:
+                return None
+        elif number.is_finite() and number == number.to_integral_value() and -2**63 <= number < 2**63:
+            return int(number)
+    raise ValueError(f"invalid integral shadow result field: {field}")
 
 
 class ResidualShadowLedger:
@@ -123,17 +145,16 @@ class ResidualShadowLedger:
                 f"shadow ledger results missing columns: {sorted(missing)}"
             )
 
-        frame = results[list(required)].copy()
+        # Parse original cells before pandas can round or truncate any values.
+        # No SQLite mutation happens if a later input is malformed.
+        frame = results[["race_id", "post_position", "finish_position"]].copy()
+        positions = [_paper_result_integer(v, "post_position") for v in frame["post_position"]]
+        finishes = [_paper_result_integer(v, "finish_position", missing_allowed=True)
+                    for v in frame["finish_position"]]
         frame["race_id"] = frame["race_id"].astype(str)
-        frame["post_position"] = pd.to_numeric(
-            frame["post_position"], errors="raise"
-        ).astype(int)
-        frame["finish_position"] = pd.to_numeric(
-            frame["finish_position"], errors="coerce"
-        )
-        frame = frame.dropna(subset=["finish_position"])
-        frame["finish_position"] = frame["finish_position"].astype(int)
-        frame = frame.drop_duplicates(
+        frame["post_position"] = positions
+        frame["finish_position"] = pd.array(finishes, dtype="Int64")
+        frame = frame.dropna(subset=["finish_position"]).drop_duplicates(
             ["race_id", "post_position"], keep=False
         )
 
