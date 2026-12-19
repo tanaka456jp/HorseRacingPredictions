@@ -1,0 +1,26 @@
+{
+  "slot": "2026-12-19T13:05:00Z",
+  "official_repo_head": "0139c30530cd9a9d8ef0696564aa4acbc523a44e",
+  "confirmed_stage": "push probe only",
+  "checks": [
+    {
+      "run_id": 50245116663,
+      "job_id": 154966785769,
+      "github_conclusion": "success",
+      "terminal_marker": "ONE_DAY_RELAY_PUSH_PROBE_PASS_NO_DISPATCH_NO_PROVIDER"
+    },
+    {
+      "run_id": 50245120973,
+      "job_id": 154966799504,
+      "github_conclusion": "success",
+      "terminal_marker": "ONE_DAY_RELAY_PUSH_PROBE_PASS_NO_DISPATCH_NO_PROVIDER"
+    }
+  ],
+  "forecast_created_by_these_runs": false,
+  "preoff_timestamp_authority_from_these_runs": "NONE",
+  "postevent_settlement_from_these_runs": "NOT_RUN",
+  "only_paper_research": true,
+  "existing_other_runs_not_inferred": true,
+  "trade_or_bet_action": "NONE",
+  "next": "Only a separately authorized downstream run with a qualifying immutable preoff receipt and independent official settlement can demonstrate the retrospective gate. Do not re-run these probe workflows to claim that evidence."
+}
