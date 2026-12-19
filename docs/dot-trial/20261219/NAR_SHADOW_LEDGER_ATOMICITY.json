@@ -1,0 +1,16 @@
+{
+  "utc": "2026-12-19T15:05:00Z",
+  "base": "7ba3433052a1b5c4aa8d61a57f178f0359c813de",
+  "main": "0139c30530cd9a9d8ef0696564aa4acbc523a44e",
+  "scope": "Synthetic paper research only. An immutable row conflict rolls back every earlier insert/update in the same SQLite batch. Older accepted state and idempotent retry unchanged.",
+  "test": "PYTHONPATH=src python -m unittest discover -s tests -p test_dot_residual_shadow_atomicity.py -v",
+  "baseline_new_cases_failed": 2,
+  "linux_tests_passed": 3,
+  "windows": "NOT_RUN",
+  "valid_future_prediction_or_preoff_proof": "NOT_VERIFIED",
+  "which": "Paper residual ledger; neither NAR relay nor JPX live trading was executed.",
+  "actions": 0,
+  "bet_orders": 0,
+  "provider_calls": 0,
+  "publications": 0
+}

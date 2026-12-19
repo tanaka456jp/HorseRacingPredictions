@@ -56,62 +56,61 @@ class ResidualShadowLedger:
             )
 
         inserted = 0
-        for row in predictions.itertuples(index=False):
-            values = (
-                str(row.race_id),
-                str(row.horse_id),
-                int(row.post_position),
-                str(pd.Timestamp(row.race_date).date()),
-                pd.Timestamp(row.observed_at).isoformat(),
-                pd.Timestamp(row.scheduled_post_time).isoformat(),
-                float(row.decimal_odds),
-                float(row.market_probability),
-                float(row.residual_v12_probability),
-                float(row.overlay_ratio),
-                float(row.fixed_gamma),
-            )
-            existing = self.conn.execute(
-                """
-                SELECT post_position,race_date,observed_at,scheduled_post_time,
-                       decimal_odds,market_probability,residual_v12_probability,
-                       overlay_ratio,fixed_gamma
-                FROM shadow_rows
-                WHERE race_id=? AND horse_id=?
-                """,
-                values[:2],
-            ).fetchone()
-            if existing is not None:
-                comparable = (
-                    values[2],
-                    values[3],
-                    values[4],
-                    values[5],
-                    values[6],
-                    values[7],
-                    values[8],
-                    values[9],
-                    values[10],
+        with self.conn:
+            for row in predictions.itertuples(index=False):
+                values = (
+                    str(row.race_id),
+                    str(row.horse_id),
+                    int(row.post_position),
+                    str(pd.Timestamp(row.race_date).date()),
+                    pd.Timestamp(row.observed_at).isoformat(),
+                    pd.Timestamp(row.scheduled_post_time).isoformat(),
+                    float(row.decimal_odds),
+                    float(row.market_probability),
+                    float(row.residual_v12_probability),
+                    float(row.overlay_ratio),
+                    float(row.fixed_gamma),
                 )
-                if tuple(existing) != comparable:
-                    raise ValueError(
-                        "immutable shadow prediction conflict for "
-                        f"{values[0]} / {values[1]}"
+                existing = self.conn.execute(
+                    """
+                    SELECT post_position,race_date,observed_at,scheduled_post_time,
+                           decimal_odds,market_probability,residual_v12_probability,
+                           overlay_ratio,fixed_gamma
+                    FROM shadow_rows
+                    WHERE race_id=? AND horse_id=?
+                    """,
+                    values[:2],
+                ).fetchone()
+                if existing is not None:
+                    comparable = (
+                        values[2],
+                        values[3],
+                        values[4],
+                        values[5],
+                        values[6],
+                        values[7],
+                        values[8],
+                        values[9],
+                        values[10],
                     )
-                continue
+                    if tuple(existing) != comparable:
+                        raise ValueError(
+                            "immutable shadow prediction conflict for "
+                            f"{values[0]} / {values[1]}"
+                        )
+                    continue
 
-            self.conn.execute(
-                """
-                INSERT INTO shadow_rows (
-                    race_id,horse_id,post_position,race_date,observed_at,
-                    scheduled_post_time,decimal_odds,market_probability,
-                    residual_v12_probability,overlay_ratio,fixed_gamma
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                values,
-            )
-            inserted += 1
-
-        self.conn.commit()
+                self.conn.execute(
+                    """
+                    INSERT INTO shadow_rows (
+                        race_id,horse_id,post_position,race_date,observed_at,
+                        scheduled_post_time,decimal_odds,market_probability,
+                        residual_v12_probability,overlay_ratio,fixed_gamma
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    values,
+                )
+                inserted += 1
         return inserted
 
     def record_results(self, results: pd.DataFrame) -> int:
@@ -139,39 +138,38 @@ class ResidualShadowLedger:
         )
 
         updated = 0
-        for row in frame.itertuples(index=False):
-            current = self.conn.execute(
-                """
-                SELECT finish_position FROM shadow_rows
-                WHERE race_id=? AND post_position=?
-                """,
-                (row.race_id, row.post_position),
-            ).fetchall()
-            if not current:
-                continue
-            for (existing_finish,) in current:
-                if existing_finish is not None:
-                    if int(existing_finish) != int(row.finish_position):
-                        raise ValueError(
-                            "immutable shadow result conflict for "
-                            f"{row.race_id} post {row.post_position}"
-                        )
-                    continue
-                self.conn.execute(
+        with self.conn:
+            for row in frame.itertuples(index=False):
+                current = self.conn.execute(
                     """
-                    UPDATE shadow_rows
-                    SET finish_position=?
+                    SELECT finish_position FROM shadow_rows
                     WHERE race_id=? AND post_position=?
                     """,
-                    (
-                        int(row.finish_position),
-                        row.race_id,
-                        int(row.post_position),
-                    ),
-                )
-                updated += 1
-
-        self.conn.commit()
+                    (row.race_id, row.post_position),
+                ).fetchall()
+                if not current:
+                    continue
+                for (existing_finish,) in current:
+                    if existing_finish is not None:
+                        if int(existing_finish) != int(row.finish_position):
+                            raise ValueError(
+                                "immutable shadow result conflict for "
+                                f"{row.race_id} post {row.post_position}"
+                            )
+                        continue
+                    self.conn.execute(
+                        """
+                        UPDATE shadow_rows
+                        SET finish_position=?
+                        WHERE race_id=? AND post_position=?
+                        """,
+                        (
+                            int(row.finish_position),
+                            row.race_id,
+                            int(row.post_position),
+                        ),
+                    )
+                    updated += 1
         return updated
 
     def pending_race_ids(self) -> list[str]:
