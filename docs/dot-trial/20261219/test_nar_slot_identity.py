@@ -34,6 +34,46 @@ class Proof(unittest.TestCase):
         self.ledger=Ledger(self.path)
         self.addCleanup(self.ledger.close)
 
+    def test_rank_and_unsettled_duplicate_hold_regardless_of_order(self):
+        for unfinished in ("取消", "除外", None):
+            for reverse in (False,True):
+                with self.subTest(unfinished=unfinished,reverse=reverse):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        ledger=Ledger(Path(tmp)/"synthetic.sqlite")
+                        try:
+                            ledger.record_predictions(predictions(("R","H1",1),("R","H2",2),("S","H3",1)))
+                            pair=[dict(race_id="R",post_position=1,finish_position=v) for v in (1,unfinished)]
+                            if reverse:pair.reverse()
+                            other=[dict(race_id="R",post_position=2,finish_position=1),
+                                   dict(race_id="S",post_position=1,finish_position=1)]
+                            self.assertEqual(ledger.record_results(pd.DataFrame(pair+other)),2)
+                            frame=ledger.cumulative_frame().set_index("horse_id")
+                            self.assertTrue(pd.isna(frame.loc["H1","finish_position"]))
+                            self.assertEqual(frame.loc["H2","finish_position"],1)
+                            self.assertEqual(frame.loc["H3","finish_position"],1)
+                            self.assertEqual(ledger.pending_race_ids(),["R"])
+                        finally:ledger.close()
+
+    def test_exact_and_rank_to_rank_duplicates_keep_existing_hold_policy(self):
+        l=self.ledger
+        l.record_predictions(predictions(("R","H1",1),("R","H2",2),("R","H3",3)))
+        reads=pd.DataFrame([dict(race_id="R",post_position=p,finish_position=v)
+                            for p,v in [(1,1),(1,"1.0"),(2,1),(2,2),(3,1)]])
+        self.assertEqual(l.record_results(reads),1)
+        frame=l.cumulative_frame().set_index("horse_id")
+        self.assertTrue(pd.isna(frame.loc["H1","finish_position"]))
+        self.assertTrue(pd.isna(frame.loc["H2","finish_position"]))
+        self.assertEqual(frame.loc["H3","finish_position"],1)
+
+    def test_mixed_duplicate_does_not_erase_settled_result(self):
+        l=self.ledger
+        l.record_predictions(predictions(("R","H1",1)))
+        def result(*values):
+            return pd.DataFrame([dict(race_id="R",post_position=1,finish_position=v) for v in values])
+        self.assertEqual(l.record_results(result(2)),1)
+        self.assertEqual(l.record_results(result(3,"取消")),0)
+        self.assertEqual(l.cumulative_frame()["finish_position"].tolist(),[2])
+
     def test_duplicate_race_post_rollback(self):
         with self.assertRaisesRegex(ValueError,"ambiguous horse identity"):
             self.ledger.record_predictions(predictions(("R","H1",1),("R","H2",1)))

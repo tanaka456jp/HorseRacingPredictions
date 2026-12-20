@@ -199,9 +199,11 @@ class ResidualShadowLedger:
         frame["race_id"] = frame["race_id"].astype(str)
         frame["post_position"] = positions
         frame["finish_position"] = pd.array(finishes, dtype="Int64")
-        frame = frame.dropna(subset=["finish_position"]).drop_duplicates(
+        # A rank and an unsettled observation for the same slot conflict.
+        # Exclude duplicate slots before discarding rows without a rank.
+        frame = frame.drop_duplicates(
             ["race_id", "post_position"], keep=False
-        )
+        ).dropna(subset=["finish_position"])
 
         updated = 0
         with self.conn:
