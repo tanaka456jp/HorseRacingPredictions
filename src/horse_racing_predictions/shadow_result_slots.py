@@ -27,13 +27,7 @@ def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -
     raise ValueError(f"invalid integral shadow result field: {field}")
 
 
-def normalize_shadow_result_slots(results: pd.DataFrame) -> pd.DataFrame:
-    """Keep only results with an unambiguous slot and a positive integral rank.
-
-    An unsettled duplicate conflicts with a ranked observation. Exclude such
-    slots before removing missing ranks, without rounding any original cell.
-    The caller handles whether the remaining races are complete.
-    """
+def _normalized_slot_values(results: pd.DataFrame) -> pd.DataFrame:
     frame = results[["race_id", "post_position", "finish_position"]].copy()
     positions = [_paper_result_integer(v, "post_position") for v in frame["post_position"]]
     finishes = [_paper_result_integer(v, "finish_position", missing_allowed=True)
@@ -41,6 +35,25 @@ def normalize_shadow_result_slots(results: pd.DataFrame) -> pd.DataFrame:
     frame["race_id"] = frame["race_id"].astype(str)
     frame["post_position"] = positions
     frame["finish_position"] = pd.array(finishes, dtype="Int64")
+    return frame
+
+
+def _validated_ranked_slots(frame: pd.DataFrame, known_positions) -> pd.DataFrame:
+    """Ignore out-of-scope races; keep a known race pending on an extra ranked slot."""
+    excluded_races = set()
+    for race_id, group in frame.groupby("race_id", sort=False):
+        positions = known_positions(race_id)
+        if positions is None or not set(
+            group.loc[group["finish_position"].notna(), "post_position"]
+        ).issubset(positions):
+            excluded_races.add(race_id)
+    frame = frame.loc[~frame["race_id"].isin(excluded_races)]
+    # Check all ranked observations first: a duplicate extra slot cannot
+    # disappear during deduplication and then allow premature reconciliation.
     return frame.drop_duplicates(
         ["race_id", "post_position"], keep=False
     ).dropna(subset=["finish_position"])
+
+def normalize_shadow_result_slots(results: pd.DataFrame, known_positions) -> pd.DataFrame:
+    """Keep only scoped, unambiguous slots with positive integral ranks."""
+    return _validated_ranked_slots(_normalized_slot_values(results), known_positions)

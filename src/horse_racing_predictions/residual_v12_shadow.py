@@ -486,8 +486,11 @@ def evaluate_shadow_results(
             f"shadow results missing columns: {sorted(missing)}"
         )
 
-    # The direct report and the stored ledger must use the same slot/rank rules.
-    result_frame = normalize_shadow_result_slots(results)
+    # Do not evaluate a subset whose ranked results reveal an omitted starter.
+    # The persisted evidence path applies this same scope check before writing.
+    known = {race_id: set(group["post_position"])
+             for race_id, group in predictions.groupby("race_id", sort=False)}
+    result_frame = normalize_shadow_result_slots(results, known.get)
 
     merged = predictions.merge(
         result_frame,

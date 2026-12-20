@@ -3,6 +3,8 @@ import unittest
 
 import pandas as pd
 
+from horse_racing_predictions.residual_shadow_ledger import ResidualShadowLedger
+from horse_racing_predictions.shadow_reconciliation import reconcile_pending_shadow_results
 from horse_racing_predictions.residual_v12_shadow import evaluate_shadow_results
 
 
@@ -68,6 +70,63 @@ class DirectShadowResultCompleteness(unittest.TestCase):
         report = evaluate_shadow_results(predictions("A"), results(("A", 1, 1), ("A", 2, 1)))
         self.assertEqual(report["status"], "pending_complete_results")
         self.assertEqual(report["evaluated_rows"], 0)
+
+    def test_extra_ranked_slot_keeps_only_the_affected_race_pending(self):
+        for extras in ([("A", 3, 3)], [("A", 3, 3), ("A", 3, "除外")]):
+            with self.subTest(extras=extras):
+                rows = [("A", 1, 1), ("A", 2, 2), *extras, ("B", 1, 1), ("B", 2, 2)]
+                for ordered in (rows, list(reversed(rows))):
+                    report = evaluate_shadow_results(predictions("A", "B"), results(*ordered))
+                    self.assertEqual((report["evaluated_races"], report["evaluated_rows"]), (1, 2))
+
+    def test_cancelled_extra_slot_and_unknown_race_do_not_block_known_race(self):
+        table = results(("A", 1, 1), ("A", 2, 2), ("A", 3, "取消"), ("X", 1, 1))
+        report = evaluate_shadow_results(predictions("A"), table)
+        self.assertEqual((report["evaluated_races"], report["evaluated_rows"]), (1, 2))
+
+
+def ledger_predictions(*races):
+    expected = predictions(*races)
+    return expected.assign(
+        horse_id=expected["race_id"] + expected["post_position"].astype(str),
+        race_date="2026-09-28",
+        observed_at="2026-09-28T10:00:00+09:00",
+        scheduled_post_time="2026-09-28T11:00:00+09:00",
+        decimal_odds=2., overlay_ratio=0., fixed_gamma=4.,
+    )
+
+
+class ScopedLedgerResultCompleteness(unittest.TestCase):
+    def setUp(self):
+        self.ledger = ResidualShadowLedger(":memory:")
+        self.addCleanup(self.ledger.close)
+
+    def test_result_fetch_cannot_settle_a_subset_and_does_not_block_a_sibling(self):
+        self.ledger.record_predictions(ledger_predictions("A", "B"))
+        table = results(("A", 1, 1), ("A", 2, 2), ("A", 3, 3), ("B", 1, 1), ("B", 2, 2))
+        original = table.copy(deep=True)
+        report = reconcile_pending_shadow_results(
+            self.ledger, result_fetcher=lambda _: (table, 0)
+        )
+        self.assertEqual((report["status"], report["new_result_rows"], report["reconciled_races"]),
+                         ("partially_reconciled", 2, 1))
+        self.assertEqual(self.ledger.pending_race_ids(), ["A"])
+        self.assertEqual(report["cumulative"]["evaluated_races"], 1)
+        pd.testing.assert_frame_equal(table, original)
+        report = reconcile_pending_shadow_results(
+            self.ledger,
+            result_fetcher=lambda _: (results(("A", 1, 1), ("A", 2, 2), ("A", 3, "取消")), 0),
+        )
+        self.assertEqual((report["status"], report["new_result_rows"]), ("reconciled_all", 2))
+
+    def test_scope_rejection_does_not_erase_previous_partial_evidence(self):
+        self.ledger.record_predictions(ledger_predictions("A"))
+        self.assertEqual(self.ledger.record_results(results(("A", 1, 1))), 1)
+        before = self.ledger.cumulative_frame()
+        table = results(("A", 2, 2), ("A", 3, 3), ("A", 3, None), ("X", 1, 1))
+        self.assertEqual(self.ledger.record_results(table), 0)
+        self.assertEqual(self.ledger.pending_race_ids(), ["A"])
+        pd.testing.assert_frame_equal(self.ledger.cumulative_frame(), before)
 
 
 if __name__ == "__main__":

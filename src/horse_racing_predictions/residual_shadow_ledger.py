@@ -8,7 +8,11 @@ from pathlib import Path
 import pandas as pd
 
 from .residual_v12_shadow import evaluate_shadow_results
-from .shadow_result_slots import _paper_result_integer, normalize_shadow_result_slots
+from .shadow_result_slots import (
+    _normalized_slot_values,
+    _paper_result_integer,
+    _validated_ranked_slots,
+)
 
 
 _PAPER_TIMESTAMP = re.compile(
@@ -171,12 +175,21 @@ class ResidualShadowLedger:
             )
 
         # Normalize original cells before SQLite opens a write transaction.
-        frame = normalize_shadow_result_slots(results)
+        frame = _normalized_slot_values(results)
 
         updated = 0
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
-            for row in frame.itertuples(index=False):
+
+            def known_positions(race_id):
+                rows = self.conn.execute(
+                    "SELECT post_position FROM shadow_rows WHERE race_id=?",
+                    (race_id,),
+                ).fetchall()
+                return {position for (position,) in rows} if rows else None
+
+            ranked = _validated_ranked_slots(frame, known_positions)
+            for row in ranked.itertuples(index=False):
                 current = self.conn.execute(
                     """
                     SELECT finish_position FROM shadow_rows
