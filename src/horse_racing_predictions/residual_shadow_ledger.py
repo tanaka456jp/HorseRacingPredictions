@@ -79,11 +79,13 @@ class ResidualShadowLedger:
 
         inserted = 0
         with self.conn:
+            # Serialize the identity lookup and insert without migrating old ledgers.
+            self.conn.execute("BEGIN IMMEDIATE")
             for row in predictions.itertuples(index=False):
                 values = (
                     str(row.race_id),
                     str(row.horse_id),
-                    int(row.post_position),
+                    _paper_result_integer(row.post_position, "post_position"),
                     str(pd.Timestamp(row.race_date).date()),
                     pd.Timestamp(row.observed_at).isoformat(),
                     pd.Timestamp(row.scheduled_post_time).isoformat(),
@@ -93,6 +95,12 @@ class ResidualShadowLedger:
                     float(row.overlay_ratio),
                     float(row.fixed_gamma),
                 )
+                slot = self.conn.execute(
+                    "SELECT horse_id FROM shadow_rows WHERE race_id=? AND post_position=?",
+                    (values[0], values[2]),
+                ).fetchall()
+                if any(horse_id != values[1] for (horse_id,) in slot):
+                    raise ValueError("ambiguous horse identity for shadow race/post")
                 existing = self.conn.execute(
                     """
                     SELECT post_position,race_date,observed_at,scheduled_post_time,
@@ -160,6 +168,7 @@ class ResidualShadowLedger:
 
         updated = 0
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             for row in frame.itertuples(index=False):
                 current = self.conn.execute(
                     """
@@ -170,6 +179,8 @@ class ResidualShadowLedger:
                 ).fetchall()
                 if not current:
                     continue
+                if len(current) != 1:
+                    raise ValueError("ambiguous horse identity for shadow race/post")
                 for (existing_finish,) in current:
                     if existing_finish is not None:
                         if int(existing_finish) != int(row.finish_position):
