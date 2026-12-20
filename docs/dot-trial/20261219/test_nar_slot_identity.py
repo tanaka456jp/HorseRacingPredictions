@@ -14,7 +14,10 @@ import pandas as pd
 def load(path):
     helper=ModuleType("paper_fixture.residual_v12_shadow")
     helper.evaluate_shadow_results=lambda **kw: (_ for _ in ()).throw(AssertionError("No evaluation"))
-    with patch.dict(sys.modules,{helper.__name__:helper}):
+    slots_spec = spec_from_file_location("paper_fixture.shadow_result_slots", path.with_name("shadow_result_slots.py"))
+    slots = module_from_spec(slots_spec)
+    slots_spec.loader.exec_module(slots)
+    with patch.dict(sys.modules,{helper.__name__:helper, slots.__name__:slots}):
         spec=spec_from_file_location("paper_fixture.residual_shadow_ledger",path)
         m=module_from_spec(spec)
         spec.loader.exec_module(m)

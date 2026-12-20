@@ -28,6 +28,7 @@ from .residual_v12_artifact import (
     load_frozen_residual_v12_model,
     save_frozen_residual_v12_model,
 )
+from .shadow_result_slots import normalize_shadow_result_slots
 
 
 def _safe_float(value) -> float | None:
@@ -485,20 +486,8 @@ def evaluate_shadow_results(
             f"shadow results missing columns: {sorted(missing)}"
         )
 
-    result_frame = results[
-        ["race_id", "post_position", "finish_position"]
-    ].copy()
-    result_frame["race_id"] = (
-        result_frame["race_id"].astype(str)
-    )
-    result_frame["post_position"] = pd.to_numeric(
-        result_frame["post_position"],
-        errors="raise",
-    ).astype(int)
-    result_frame = result_frame.drop_duplicates(
-        ["race_id", "post_position"],
-        keep=False,
-    )
+    # The direct report and the stored ledger must use the same slot/rank rules.
+    result_frame = normalize_shadow_result_slots(results)
 
     merged = predictions.merge(
         result_frame,

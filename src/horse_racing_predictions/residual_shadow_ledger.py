@@ -3,32 +3,12 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pandas as pd
 
 from .residual_v12_shadow import evaluate_shadow_results
-
-
-_POSITION_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
-_NONFINITE = {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
-
-
-def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -> int | None:
-    """Require positive integral positions; non-numeric finish labels remain unsettled."""
-    if not pd.api.types.is_bool(value):
-        text = str(value).strip()
-        try:
-            number = Decimal(text) if _POSITION_NUMBER.fullmatch(text) or text.lower() in _NONFINITE else None
-        except InvalidOperation:
-            number = None
-        if number is None or number.is_nan():
-            if missing_allowed:
-                return None
-        elif number.is_finite() and number == number.to_integral_value() and 0 < number < 2**63:
-            return int(number)
-    raise ValueError(f"invalid integral shadow result field: {field}")
+from .shadow_result_slots import _paper_result_integer, normalize_shadow_result_slots
 
 
 _PAPER_TIMESTAMP = re.compile(
@@ -190,20 +170,8 @@ class ResidualShadowLedger:
                 f"shadow ledger results missing columns: {sorted(missing)}"
             )
 
-        # Parse original cells before pandas can round or truncate any values.
-        # No SQLite mutation happens if a later input is malformed.
-        frame = results[["race_id", "post_position", "finish_position"]].copy()
-        positions = [_paper_result_integer(v, "post_position") for v in frame["post_position"]]
-        finishes = [_paper_result_integer(v, "finish_position", missing_allowed=True)
-                    for v in frame["finish_position"]]
-        frame["race_id"] = frame["race_id"].astype(str)
-        frame["post_position"] = positions
-        frame["finish_position"] = pd.array(finishes, dtype="Int64")
-        # A rank and an unsettled observation for the same slot conflict.
-        # Exclude duplicate slots before discarding rows without a rank.
-        frame = frame.drop_duplicates(
-            ["race_id", "post_position"], keep=False
-        ).dropna(subset=["finish_position"])
+        # Normalize original cells before SQLite opens a write transaction.
+        frame = normalize_shadow_result_slots(results)
 
         updated = 0
         with self.conn:
