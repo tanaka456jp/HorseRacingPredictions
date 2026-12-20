@@ -16,7 +16,7 @@ _NONFINITE = {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infini
 
 
 def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -> int | None:
-    """Keep exact integral fields; non-numeric finish labels remain unsettled."""
+    """Require positive integral positions; non-numeric finish labels remain unsettled."""
     if not pd.api.types.is_bool(value):
         text = str(value).strip()
         try:
@@ -26,7 +26,7 @@ def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -
         if number is None or number.is_nan():
             if missing_allowed:
                 return None
-        elif number.is_finite() and number == number.to_integral_value() and -2**63 <= number < 2**63:
+        elif number.is_finite() and number == number.to_integral_value() and 0 < number < 2**63:
             return int(number)
     raise ValueError(f"invalid integral shadow result field: {field}")
 

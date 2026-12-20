@@ -122,6 +122,34 @@ class Proof(unittest.TestCase):
             self.ledger.record_predictions(predictions(("R","H1",1.5)))
         self.assertTrue(self.ledger.cumulative_frame().empty)
 
+    def test_zero_or_negative_post_rolls_back_the_batch(self):
+        for bad in (0, -1, "-0", "-2.0"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "invalid integral"):
+                    self.ledger.record_predictions(predictions(("R","H1",1),("R","H2",bad)))
+                self.assertTrue(self.ledger.cumulative_frame().empty)
+
+    def test_nonpositive_result_is_not_settled_or_partly_applied(self):
+        l = self.ledger
+        l.record_predictions(predictions(("R","H1",1),("R","H2",2)))
+        for post, finish in ((2,0),(2,-1),(0,1),(-1,1)):
+            with self.subTest(post=post,finish=finish):
+                r = pd.DataFrame([dict(race_id="R",post_position=1,finish_position=1),
+                                  dict(race_id="R",post_position=post,finish_position=finish)])
+                with self.assertRaisesRegex(ValueError, "invalid integral"):
+                    l.record_results(r)
+                self.assertTrue(l.cumulative_frame()["finish_position"].isna().all())
+
+    def test_dead_heat_and_unsettled_label_remain_distinct(self):
+        l = self.ledger
+        l.record_predictions(predictions(("R","H1",1),("R","H2",2),("R","H3",3)))
+        r = pd.DataFrame([dict(race_id="R",post_position=1,finish_position=1),
+                          dict(race_id="R",post_position=2,finish_position="1.0"),
+                          dict(race_id="R",post_position=3,finish_position="取消")])
+        self.assertEqual(l.record_results(r),2)
+        self.assertEqual(l.pending_race_ids(),["R"])
+        self.assertEqual(l.cumulative_frame()["finish_position"].dropna().tolist(),[1,1])
+
 if __name__=="__main__":
     Ledger=load(Path(sys.argv.pop(1)))
     unittest.main()
