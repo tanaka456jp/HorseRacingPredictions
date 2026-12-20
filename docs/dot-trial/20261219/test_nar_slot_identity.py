@@ -78,7 +78,12 @@ class Proof(unittest.TestCase):
 
     def test_invalid_or_naive_clock_is_not_persisted(self):
         for field in ("observed_at", "scheduled_post_time"):
-            for value in (None, "NaT", "invalid", "2026-01-01T10:00:00", 1700000000):
+            for value in (None, "NaT", "invalid", "2026-01-01T10:00:00",
+                          "10:00Z", "01-01T10:00:00+00:00",
+                          "2026-01-01T10:00:00+00:90",
+                          "2026-01-01T10:00:00+0090",
+                          "2026-01-01T10:00:00-00:00",
+                          "2026-01-01T10:00:00-0000", 1700000000):
                 with self.subTest(field=field, value=value):
                     frame = predictions(("R", "H", 1))
                     frame.loc[0, field] = value
@@ -105,6 +110,12 @@ class Proof(unittest.TestCase):
         evidence = self.ledger.cumulative_frame().iloc[0]
         self.assertEqual(evidence["observed_at"], "2026-01-01T19:59:59+09:00")
         self.assertEqual(evidence["scheduled_post_time"], "2026-01-01T11:00:00+00:00")
+
+    def test_typed_timestamp_with_offset_remains_supported(self):
+        frame = predictions(("R", "H1", 1))
+        frame["observed_at"] = pd.to_datetime(frame["observed_at"], utc=True)
+        frame["scheduled_post_time"] = pd.to_datetime(frame["scheduled_post_time"], utc=True)
+        self.assertEqual(self.ledger.record_predictions(frame), 1)
 
     def test_fractional_post_is_not_truncated(self):
         with self.assertRaisesRegex(ValueError,"invalid integral"):

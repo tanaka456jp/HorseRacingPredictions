@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -30,6 +31,23 @@ def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -
     raise ValueError(f"invalid integral shadow result field: {field}")
 
 
+_PAPER_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ](?:[01][0-9]|2[0-3]):[0-5][0-9]"
+    r"(?::[0-5][0-9](?:\.[0-9]{1,9})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])\Z"
+)
+
+
+def _explicit_paper_timestamp(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if (not _PAPER_TIMESTAMP.fullmatch(value)
+                or value.endswith(("-00:00", "-0000"))):
+            raise ValueError("full date and offset required")
+    elif not isinstance(value, datetime):
+        raise ValueError("dated timestamp required")
+    return pd.Timestamp(value)
+
+
 def _paper_prediction_times(observed, scheduled) -> tuple[str, str]:
     """Reject missing/naive or late timestamps at the ledger boundary.
 
@@ -37,7 +55,7 @@ def _paper_prediction_times(observed, scheduled) -> tuple[str, str]:
     attestation. Do not guess a zone or silently shift an existing timestamp.
     """
     try:
-        before, post = pd.Timestamp(observed), pd.Timestamp(scheduled)
+        before, post = _explicit_paper_timestamp(observed), _explicit_paper_timestamp(scheduled)
         if any(pd.isna(t) or t.tzinfo is None or t.utcoffset() is None
                for t in (before, post)):
             raise ValueError("offset required")
