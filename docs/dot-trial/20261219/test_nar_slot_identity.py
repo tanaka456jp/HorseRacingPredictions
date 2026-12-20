@@ -76,6 +76,36 @@ class Proof(unittest.TestCase):
             self.assertCountEqual(workers.map(try_save,("H1","H2")),[1,"HOLD"])
         self.assertEqual(len(self.ledger.cumulative_frame()),1)
 
+    def test_invalid_or_naive_clock_is_not_persisted(self):
+        for field in ("observed_at", "scheduled_post_time"):
+            for value in (None, "NaT", "invalid", "2026-01-01T10:00:00", 1700000000):
+                with self.subTest(field=field, value=value):
+                    frame = predictions(("R", "H", 1))
+                    frame.loc[0, field] = value
+                    with self.assertRaisesRegex(ValueError, "valid explicit offset"):
+                        self.ledger.record_predictions(frame)
+                    self.assertTrue(self.ledger.cumulative_frame().empty)
+
+    def test_equal_or_late_joins_roll_back_every_candidate_in_batch(self):
+        for observed in ("2026-01-01T11:00:00+00:00",
+                         "2026-01-01T20:00:00+09:00",
+                         "2026-01-01T11:01:00+00:00"):
+            with self.subTest(observed=observed):
+                frame = predictions(("R", "H1", 1), ("R", "H2", 2))
+                frame.loc[1, "observed_at"] = observed
+                with self.assertRaisesRegex(ValueError, "precede scheduled post"):
+                    self.ledger.record_predictions(frame)
+                self.assertTrue(self.ledger.cumulative_frame().empty)
+
+    def test_valid_mixed_offset_and_existing_replay_stay_stable(self):
+        frame = predictions(("R", "H1", 1))
+        frame.loc[0, "observed_at"] = "2026-01-01T19:59:59+09:00"
+        self.assertEqual(self.ledger.record_predictions(frame), 1)
+        self.assertEqual(self.ledger.record_predictions(frame), 0)
+        evidence = self.ledger.cumulative_frame().iloc[0]
+        self.assertEqual(evidence["observed_at"], "2026-01-01T19:59:59+09:00")
+        self.assertEqual(evidence["scheduled_post_time"], "2026-01-01T11:00:00+00:00")
+
     def test_fractional_post_is_not_truncated(self):
         with self.assertRaisesRegex(ValueError,"invalid integral"):
             self.ledger.record_predictions(predictions(("R","H1",1.5)))

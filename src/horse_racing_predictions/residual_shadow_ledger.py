@@ -30,6 +30,24 @@ def _paper_result_integer(value, field: str, *, missing_allowed: bool = False) -
     raise ValueError(f"invalid integral shadow result field: {field}")
 
 
+def _paper_prediction_times(observed, scheduled) -> tuple[str, str]:
+    """Reject missing/naive or late timestamps at the ledger boundary.
+
+    This proves consistency of supplied timestamps, not independent time
+    attestation. Do not guess a zone or silently shift an existing timestamp.
+    """
+    try:
+        before, post = pd.Timestamp(observed), pd.Timestamp(scheduled)
+        if any(pd.isna(t) or t.tzinfo is None or t.utcoffset() is None
+               for t in (before, post)):
+            raise ValueError("offset required")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("paper shadow timestamps require a valid explicit offset") from exc
+    if before >= post:
+        raise ValueError("paper shadow prediction must precede scheduled post")
+    return before.isoformat(), post.isoformat()
+
+
 class ResidualShadowLedger:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -82,13 +100,14 @@ class ResidualShadowLedger:
             # Serialize the identity lookup and insert without migrating old ledgers.
             self.conn.execute("BEGIN IMMEDIATE")
             for row in predictions.itertuples(index=False):
+                observed, post = _paper_prediction_times(row.observed_at, row.scheduled_post_time)
                 values = (
                     str(row.race_id),
                     str(row.horse_id),
                     _paper_result_integer(row.post_position, "post_position"),
                     str(pd.Timestamp(row.race_date).date()),
-                    pd.Timestamp(row.observed_at).isoformat(),
-                    pd.Timestamp(row.scheduled_post_time).isoformat(),
+                    observed,
+                    post,
                     float(row.decimal_odds),
                     float(row.market_probability),
                     float(row.residual_v12_probability),
