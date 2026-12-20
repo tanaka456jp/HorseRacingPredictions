@@ -39,17 +39,19 @@ def _normalized_slot_values(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def _validated_ranked_slots(frame: pd.DataFrame, known_positions) -> pd.DataFrame:
-    """Ignore out-of-scope races; keep a known race pending on an extra ranked slot."""
+    """Keep a known race pending when ranked evidence contradicts its frozen field."""
     excluded_races = set()
     for race_id, group in frame.groupby("race_id", sort=False):
         positions = known_positions(race_id)
-        if positions is None or not set(
-            group.loc[group["finish_position"].notna(), "post_position"]
-        ).issubset(positions):
+        ranked = group.loc[group["finish_position"].notna()]
+        if (positions is None
+                or not set(ranked["post_position"]).issubset(positions)
+                or ranked["finish_position"].gt(len(positions)).any()):
             excluded_races.add(race_id)
     frame = frame.loc[~frame["race_id"].isin(excluded_races)]
     # Check all ranked observations first: a duplicate extra slot cannot
     # disappear during deduplication and then allow premature reconciliation.
+    # An impossible finish rank must likewise be detected before deduplication.
     return frame.drop_duplicates(
         ["race_id", "post_position"], keep=False
     ).dropna(subset=["finish_position"])

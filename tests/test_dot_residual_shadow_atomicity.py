@@ -90,7 +90,7 @@ class AtomicShadowLedgerTests(unittest.TestCase):
         self.assertEqual(ledger.record_predictions(_predictions()),2)
         self.assertEqual(ledger.record_results(_results().iloc[[1]]),1)
         update=_results()
-        update.loc[1,"finish_position"]=3
+        update.loc[1,"finish_position"]=1  # A different rank still within the frozen field.
         with self.assertRaisesRegex(ValueError,"immutable shadow result conflict"):
             ledger.record_results(update)
         frame=ledger.cumulative_frame().set_index("post_position")

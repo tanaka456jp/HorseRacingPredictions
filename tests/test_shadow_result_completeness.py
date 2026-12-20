@@ -79,6 +79,21 @@ class DirectShadowResultCompleteness(unittest.TestCase):
                     report = evaluate_shadow_results(predictions("A", "B"), results(*ordered))
                     self.assertEqual((report["evaluated_races"], report["evaluated_rows"]), (1, 2))
 
+    def test_rank_outside_frozen_field_holds_only_affected_race(self):
+        for rank in ("3", 99, "9223372036854775807"):
+            with self.subTest(rank=rank):
+                table = results(("A", 1, 1), ("A", 2, rank),
+                                ("B", 1, 1), ("B", 2, 2))
+                report = evaluate_shadow_results(predictions("A", "B"), table)
+                self.assertEqual((report["evaluated_races"], report["evaluated_rows"]), (1, 2))
+
+    def test_ranking_limit_counts_slots_instead_of_maximum_slot_number(self):
+        sparse = predictions("A").assign(post_position=[3, 7])
+        valid = evaluate_shadow_results(sparse, results(("A", 3, 2), ("A", 7, 1)))
+        invalid = evaluate_shadow_results(sparse, results(("A", 3, 3), ("A", 7, 1)))
+        self.assertEqual(valid["evaluated_rows"], 2)
+        self.assertEqual(invalid["evaluated_rows"], 0)
+
     def test_cancelled_extra_slot_and_unknown_race_do_not_block_known_race(self):
         table = results(("A", 1, 1), ("A", 2, 2), ("A", 3, "取消"), ("X", 1, 1))
         report = evaluate_shadow_results(predictions("A"), table)
@@ -118,6 +133,29 @@ class ScopedLedgerResultCompleteness(unittest.TestCase):
             result_fetcher=lambda _: (results(("A", 1, 1), ("A", 2, 2), ("A", 3, "取消")), 0),
         )
         self.assertEqual((report["status"], report["new_result_rows"]), ("reconciled_all", 2))
+
+    def test_impossible_rank_is_not_written_and_corrected_response_can_reconcile(self):
+        self.ledger.record_predictions(ledger_predictions("A", "B"))
+        self.assertEqual(self.ledger.record_results(results(("A", 1, 1))), 1)
+        before = self.ledger.cumulative_frame()
+        table = results(("A", 2, 3), ("A", 2, None), ("B", 1, 1), ("B", 2, 2))
+        report = reconcile_pending_shadow_results(self.ledger, result_fetcher=lambda _: (table, 0))
+        self.assertEqual((report["status"], report["new_result_rows"]), ("partially_reconciled", 2))
+        current = self.ledger.cumulative_frame()
+        pd.testing.assert_frame_equal(current.loc[current["race_id"].eq("A")],
+                                      before.loc[before["race_id"].eq("A")])
+        self.assertEqual(self.ledger.record_results(results(("A", 2, 3))), 0)
+        self.assertEqual(self.ledger.pending_race_ids(), ["A"])
+        self.assertEqual(self.ledger.record_results(results(("A", 2, 2))), 1)
+        self.assertEqual(self.ledger.pending_race_ids(), [])
+
+    def test_duplicate_impossible_rank_holds_other_unwritten_results_in_its_race(self):
+        self.ledger.record_predictions(ledger_predictions("A"))
+        table = results(("A", 1, 1), ("A", 2, 3), ("A", 2, None))
+        for order in (table, table.iloc[::-1]):
+            with self.subTest(index=order.index.tolist()):
+                self.assertEqual(self.ledger.record_results(order), 0)
+                self.assertTrue(self.ledger.cumulative_frame()["finish_position"].isna().all())
 
     def test_scope_rejection_does_not_erase_previous_partial_evidence(self):
         self.ledger.record_predictions(ledger_predictions("A"))
