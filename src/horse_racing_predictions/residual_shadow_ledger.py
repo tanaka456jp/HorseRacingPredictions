@@ -10,6 +10,7 @@ import pandas as pd
 from .residual_v12_shadow import evaluate_shadow_results
 from .shadow_result_slots import (
     _normalized_slot_values,
+    _paper_rank_groups_possible,
     _paper_result_integer,
     _validated_ranked_slots,
 )
@@ -181,45 +182,54 @@ class ResidualShadowLedger:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
 
+            frozen_results: dict[str, dict[int, list[int | None]]] = {}
+
             def known_positions(race_id):
                 rows = self.conn.execute(
-                    "SELECT post_position FROM shadow_rows WHERE race_id=?",
+                    "SELECT post_position, finish_position FROM shadow_rows WHERE race_id=?",
                     (race_id,),
                 ).fetchall()
-                return {position for (position,) in rows} if rows else None
+                fields = frozen_results[race_id] = {}
+                for position, finish in rows:
+                    fields.setdefault(position, []).append(finish)
+                return set(fields) if fields else None
 
             ranked = _validated_ranked_slots(frame, known_positions)
-            for row in ranked.itertuples(index=False):
-                current = self.conn.execute(
-                    """
-                    SELECT finish_position FROM shadow_rows
-                    WHERE race_id=? AND post_position=?
-                    """,
-                    (row.race_id, row.post_position),
-                ).fetchall()
-                if not current:
-                    continue
-                if len(current) != 1:
-                    raise ValueError("ambiguous horse identity for shadow race/post")
-                for (existing_finish,) in current:
+            for race_id, group in ranked.groupby("race_id", sort=False):
+                fields = frozen_results[race_id]
+                proposed: dict[int, int] = {}
+                for row in group.itertuples(index=False):
+                    position, rank = int(row.post_position), int(row.finish_position)
+                    current = fields[position]
+                    if len(current) != 1:
+                        raise ValueError("ambiguous horse identity for shadow race/post")
+                    existing_finish = current[0]
                     if existing_finish is not None:
-                        if int(existing_finish) != int(row.finish_position):
+                        if int(existing_finish) != rank:
                             raise ValueError(
                                 "immutable shadow result conflict for "
-                                f"{row.race_id} post {row.post_position}"
+                                f"{race_id} post {position}"
                             )
                         continue
+                    proposed[position] = rank
+
+                # Repeated observations of the same stored horse do not add
+                # another finisher. Check the union before writing this race.
+                if any(len(values) != 1 for values in fields.values()):
+                    continue
+                prior_ranks = [values[0] for values in fields.values() if values[0] is not None]
+                if not _paper_rank_groups_possible(
+                    [*prior_ranks, *proposed.values()], len(fields),
+                ):
+                    continue
+                for position, rank in proposed.items():
                     self.conn.execute(
                         """
                         UPDATE shadow_rows
                         SET finish_position=?
                         WHERE race_id=? AND post_position=?
                         """,
-                        (
-                            int(row.finish_position),
-                            row.race_id,
-                            int(row.post_position),
-                        ),
+                        (rank, race_id, position),
                     )
                     updated += 1
         return updated

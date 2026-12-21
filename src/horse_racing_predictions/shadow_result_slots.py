@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 
 import pandas as pd
@@ -56,6 +58,36 @@ def _validated_ranked_slots(frame: pd.DataFrame, known_positions) -> pd.DataFram
         ["race_id", "post_position"], keep=False
     ).dropna(subset=["finish_position"])
 
+
+def _paper_rank_groups_possible(ranks: Iterable[int], field_size: int) -> bool:
+    """An observed tie occupies consecutive places before the next higher rank.
+
+    Missing finishes can leave gaps; do not assume where they belong. The
+    last observed group still must fit within the frozen field.
+    """
+    counts: Counter[int] = Counter()
+    for rank in ranks:
+        if type(rank) is not int or rank < 1:
+            return False
+        counts[rank] += 1
+    earlier_group_end = 0
+    for rank, count in sorted(counts.items()):
+        if rank <= earlier_group_end:
+            return False
+        earlier_group_end = rank + count - 1
+        if earlier_group_end > field_size:
+            return False
+    return True
+
+
 def normalize_shadow_result_slots(results: pd.DataFrame, known_positions) -> pd.DataFrame:
-    """Keep only scoped, unambiguous slots with positive integral ranks."""
-    return _validated_ranked_slots(_normalized_slot_values(results), known_positions)
+    """Keep only scoped ranks that could describe the frozen field."""
+    ranked = _validated_ranked_slots(_normalized_slot_values(results), known_positions)
+    excluded_races = set()
+    for race_id, group in ranked.groupby("race_id", sort=False):
+        field_size = len(known_positions(race_id))
+        if not _paper_rank_groups_possible(
+            (int(rank) for rank in group["finish_position"]), field_size,
+        ):
+            excluded_races.add(race_id)
+    return ranked.loc[~ranked["race_id"].isin(excluded_races)]
