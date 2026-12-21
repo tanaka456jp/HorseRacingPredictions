@@ -100,8 +100,10 @@ class ResidualShadowLedger:
 
         inserted = 0
         with self.conn:
-            # Serialize the identity lookup and insert without migrating old ledgers.
+            # Serialize the identity lookup, result cutoff and insert without
+            # migrating old ledgers or changing existing result rows.
             self.conn.execute("BEGIN IMMEDIATE")
+            result_seen: dict[str, bool] = {}
             for row in predictions.itertuples(index=False):
                 observed, post = _paper_prediction_times(row.observed_at, row.scheduled_post_time)
                 values = (
@@ -151,6 +153,22 @@ class ResidualShadowLedger:
                             f"{values[0]} / {values[1]}"
                         )
                     continue
+
+                # A late row's own timestamp cannot prove it was recorded
+                # before this ledger already observed a ranked result. Keep
+                # the original race roster, even if just one slot settled.
+                race_id = values[0]
+                if race_id not in result_seen:
+                    result_seen[race_id] = self.conn.execute(
+                        """
+                        SELECT 1 FROM shadow_rows
+                        WHERE race_id=? AND finish_position IS NOT NULL
+                        LIMIT 1
+                        """,
+                        (race_id,),
+                    ).fetchone() is not None
+                if result_seen[race_id]:
+                    raise ValueError("cannot extend shadow race roster after recorded results")
 
                 self.conn.execute(
                     """
