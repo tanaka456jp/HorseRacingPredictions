@@ -1,0 +1,234 @@
+--- a/src/horse_racing_predictions/residual_paper_evidence.py
++++ b/src/horse_racing_predictions/residual_paper_evidence.py
+@@ -331,23 +331,69 @@
+     }
+ 
+ 
++def _audit_prospective_evaluations(ledger: Ledger) -> dict:
++    """Count distinct races with at least one structurally valid snapshot link.
++
++    A local, pre-race-looking chain is not independent proof of when a
++    prediction was captured, nor of payout provenance or execution.
++    """
++    from math import isfinite
++
++    rows = ledger.conn.execute(
++        """
++        SELECT p.race_id,p.horse_id,p.predicted_at,p.decimal_odds,
++               s.race_id,s.horse_id,s.observed_at,s.scheduled_post_time,
++               s.decimal_odds,s.source
++        FROM predictions p
++        JOIN paper_prediction_evidence pe ON pe.prediction_id=p.id
++        LEFT JOIN pre_race_odds_snapshots s ON s.id=pe.odds_snapshot_id
++        WHERE p.model_version=?
++        """,
++        (PAPER_MODEL_VERSION,),
++    )
++    linked_races, valid_races = set(), set()
++    checked = invalid = 0
++    for (race, horse, predicted_raw, odds, snapshot_race, snapshot_horse,
++         observed_raw, post_raw, snapshot_odds, source) in rows:
++        checked += 1
++        linked_races.add(race)
++        if (not all(isinstance(value, str) and value.strip()
++                    for value in (race, horse, source))
++                or race != snapshot_race or horse != snapshot_horse
++                or not all(type(value) in (int, float) and isfinite(value) and value > 1.0
++                           for value in (odds, snapshot_odds))
++                or abs(odds - snapshot_odds) > 1e-12):
++            invalid += 1
++            continue
++        try:
++            predicted = datetime.fromisoformat(predicted_raw)
++            observed = datetime.fromisoformat(observed_raw)
++            post = datetime.fromisoformat(post_raw)
++            timing_valid = (all(time.utcoffset() is not None for time in
++                                (predicted, observed, post))
++                            and observed <= predicted < post)
++        except (TypeError, ValueError, OverflowError):
++            timing_valid = False
++        if timing_valid:
++            valid_races.add(race)
++        else:
++            invalid += 1
++    return {
++        "prediction_links_checked": checked,
++        "invalid_prediction_links": invalid,
++        "raw_linked_races": len(linked_races),
++        "qualified_races": len(valid_races),
++        "actual_prospective_capture_verified": False,
++    }
++
++
+ def build_residual_v12_paper_evidence_report(
+     ledger_path: str | Path,
+ ) -> dict:
+     ledger = Ledger(ledger_path)
+     try:
+-        evaluated_races = int(
+-            ledger.conn.execute(
+-                """
+-                SELECT COUNT(DISTINCT p.race_id)
+-                FROM predictions p
+-                JOIN paper_prediction_evidence pe
+-                  ON pe.prediction_id=p.id
+-                WHERE p.model_version=?
+-                """,
+-                (PAPER_MODEL_VERSION,),
+-            ).fetchone()[0]
+-        )
++        prospective_audit = _audit_prospective_evaluations(ledger)
++        evaluated_races = prospective_audit["qualified_races"]
+         performance = summarize_residual_v12_paper(ledger)
+         bootstrap = _race_clustered_roi_bootstrap(ledger)
+         risk = _settled_risk_diagnostics(ledger)
+@@ -452,6 +498,7 @@
+         "longest_losing_streak": risk["longest_losing_streak"],
+         "current_losing_streak": risk["current_losing_streak"],
+         "recent_roi_windows": risk["recent_roi_windows"],
++        "prospective_evaluation_audit": prospective_audit,
+         "settlement_evidence_audit": settlement_audit,
+         "risk_diagnostics_adaptive": False,
+         "live_execution_enabled": False,
+--- /dev/null
++++ b/tests/test_dot_prospective_evaluation_count.py
+@@ -0,0 +1,139 @@
++"""Paper-only tests using synthetic SQLite rows; no result feed or wagers."""
++from unittest.mock import patch
++
++from horse_racing_predictions.ledger import Ledger
++from horse_racing_predictions import residual_paper_evidence as evidence
++
++
++OBSERVED = "2026-09-29T00:00:00+00:00"
++PREDICTED = "2026-09-29T00:01:00+00:00"
++POST = "2026-09-29T01:00:00+00:00"
++
++
++def add_link(ledger, race, horse, *, snapshot_race=None, snapshot_horse=None,
++             predicted=PREDICTED, observed=OBSERVED, post=POST,
++             odds=4.0, snapshot_odds=4.0, source="fixture", model=None):
++    if model is None:
++        model = evidence.PAPER_MODEL_VERSION
++    p = ledger.conn.execute(
++        """INSERT INTO predictions
++           (race_id,horse_id,horse_name,predicted_win_probability,decimal_odds,
++            confidence,expected_return_multiple,edge,model_version,predicted_at)
++           VALUES(?,?,?,0.4,?,0,1.6,0.6,?,?)""",
++        (race, horse, "SYNTHETIC", odds, model, predicted)).lastrowid
++    s = ledger.conn.execute(
++        """INSERT INTO pre_race_odds_snapshots
++           (race_id,horse_id,horse_name,decimal_odds,observed_at,scheduled_post_time,source)
++           VALUES(?,?,?,?,?,?,?)""",
++        (race if snapshot_race is None else snapshot_race,
++         horse if snapshot_horse is None else snapshot_horse,
++         "SYNTHETIC", snapshot_odds, observed, post, source)).lastrowid
++    ledger.conn.execute(
++        "INSERT INTO paper_prediction_evidence(prediction_id,odds_snapshot_id,recorded_at) "
++        "VALUES(?,?,?)", (p, s, PREDICTED))
++    return p, s
++
++
++def add_settlement(ledger, race, horse, prediction):
++    b = ledger.conn.execute(
++        """INSERT INTO bets
++           (race_id,horse_id,horse_name,bet_type,stake_yen,decimal_odds,
++            expected_return_multiple,edge,reason,model_version,placed_at,result,payout_yen)
++           VALUES(?,?,?,'WIN',100,4,1.6,0.6,'fixture',?,?,'WIN',400)""",
++        (race, horse, "SYNTHETIC", evidence.PAPER_MODEL_VERSION, PREDICTED)).lastrowid
++    ledger.conn.execute(
++        "INSERT INTO paper_bet_evidence (bet_id,prediction_id,broker,broker_reference,recorded_at) "
++        "VALUES(?,?,'paper','fixture',?)", (b, prediction, PREDICTED))
++    ledger.conn.execute(
++        """INSERT INTO paper_settlement_evidence
++           (bet_id,race_id,horse_id,finish_position,final_win_odds,result,
++            payout_yen,source,recorded_at)
++           VALUES(?,?,?,1,4,'WIN',400,'synthetic',?)""",
++        (b, race, horse, POST))
++
++
++def report(ledger):
++    class ReadOnlyReport:
++        conn = ledger.conn
++
++        def close(self):
++            pass
++    with patch.object(evidence, "Ledger", return_value=ReadOnlyReport()):
++        return evidence.build_residual_v12_paper_evidence_report(":memory:")
++
++
++def test_missing_prospective_snapshot_chain_cannot_supply_frozen_gate():
++    ledger = Ledger(":memory:")
++    try:
++        for i in range(500):
++            race, horse = f"synthetic-{i}", "a"
++            p, s = add_link(ledger, race, horse)
++            if i < 200:
++                add_settlement(ledger, race, horse, p)
++        good = report(ledger)
++        assert good["status"] == "review_ready_statistically_positive_roi"
++        assert good["prospective_evaluated_races"] == 500
++        assert good["settled_paper_bets"] == 200
++        ledger.conn.execute(
++            "UPDATE pre_race_odds_snapshots SET scheduled_post_time=? WHERE id=?",
++            (PREDICTED, s))
++        bad = report(ledger)
++        assert bad["status"] == "insufficient_evidence"
++        assert bad["prospective_evaluated_races"] == 499
++        assert bad["settled_paper_bets"] == good["settled_paper_bets"]
++        assert bad["observed_positive_roi"] == good["observed_positive_roi"]
++        assert bad["settlement_evidence_audit"] == good["settlement_evidence_audit"]
++        assert bad["minimum_prospective_evaluated_races"] == 500
++        assert bad["minimum_settled_paper_bets"] == 200
++        assert bad["statistical_positive_roi_evidence"] is False
++        assert bad["automatic_live_promotion"] is False
++        replay = add_link(ledger, "synthetic-499", "b")
++        restored = report(ledger)
++        assert replay and restored["prospective_evaluated_races"] == 500
++        assert restored["prospective_evaluation_audit"] == {
++            "prediction_links_checked": 501, "invalid_prediction_links": 1,
++            "raw_linked_races": 500, "qualified_races": 500,
++            "actual_prospective_capture_verified": False,
++        }
++    finally:
++        ledger.close()
++
++
++def test_snapshot_fields_and_offset_boundaries():
++    ledger = Ledger(":memory:")
++    try:
++        malformed = (
++            {"snapshot_race": "source-for-a-different-race"},
++            {"snapshot_horse": "source-for-a-different-horse"},
++            {"source": " \t"},
++            {"observed": "2026-09-29T00:02:00+00:00"},
++            {"predicted": POST},
++            {"predicted": "2026-09-29T00:01:00"},
++            {"observed": "2026-09-29T00:00:00"},
++            {"post": "2026-09-29T01:00:00"},
++            {"predicted": "time missing"},
++            {"odds": "bad-format"},
++            {"odds": float("inf"), "snapshot_odds": float("inf")},
++            {"odds": 1.0, "snapshot_odds": 1.0},
++            {"odds": 4.01},
++        )
++        for i, fields in enumerate(malformed):
++            add_link(ledger, f"synthetic-bad-{i}", "a", **fields)
++        add_link(ledger, "clock-equal", "a", predicted="2026-09-29T09:00:00+09:00")
++        add_link(ledger, "clock-equal", "b", odds=4.0000000000003)
++        add_link(ledger, "other-valid", "a")
++        add_link(ledger, "other-model", "a", model="other-model")
++        add_link(ledger, "  ", "a")
++        _, missing = add_link(ledger, "snapshot-missing", "a")
++        ledger.conn.commit()
++        ledger.conn.execute("PRAGMA foreign_keys = OFF")
++        ledger.conn.execute("DELETE FROM pre_race_odds_snapshots WHERE id=?", (missing,))
++        entry = evidence._audit_prospective_evaluations(ledger)
++        assert entry == {
++            "prediction_links_checked": len(malformed)+5,
++            "invalid_prediction_links": len(malformed)+2,
++            "raw_linked_races": len(malformed)+4,
++            "qualified_races": 2, "actual_prospective_capture_verified": False,
++        }
++    finally:
++        ledger.close()
