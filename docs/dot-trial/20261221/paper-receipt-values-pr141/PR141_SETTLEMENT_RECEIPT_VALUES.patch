@@ -1,0 +1,239 @@
+diff --git a/src/horse_racing_predictions/residual_paper_evidence.py b/src/horse_racing_predictions/residual_paper_evidence.py
+--- a/src/horse_racing_predictions/residual_paper_evidence.py
++++ b/src/horse_racing_predictions/residual_paper_evidence.py
+@@ -2,6 +2,7 @@
+ 
+ from pathlib import Path
+ from datetime import datetime
++import math
+ import random
+ 
+ from .ledger import Ledger
+@@ -213,6 +214,31 @@
+     }
+ 
+ 
++def _settlement_values_match(
++    bet_result, bet_payout, receipt_result, receipt_payout, finish, final_odds, recorded_at,
++) -> bool:
++    # SQLite affinity does not enforce integer money or a valid result label.
++    # A matching but unverified pair of coercions is not settlement evidence.
++    if (bet_result != receipt_result
++            or type(bet_payout) is not int or type(receipt_payout) is not int
++            or bet_payout != receipt_payout
++            or type(finish) is not int or finish < 1
++            or not isinstance(recorded_at, str)):
++        return False
++    try:
++        if datetime.fromisoformat(recorded_at).utcoffset() is None:
++            return False
++    except (ValueError, OverflowError):
++        return False
++    valid_odds = (type(final_odds) in (int, float)
++                  and math.isfinite(final_odds) and final_odds > 1.0)
++    if bet_result == "WIN":
++        return finish == 1 and bet_payout > 0 and valid_odds
++    if bet_result == "LOSE":
++        return finish > 1 and bet_payout == 0 and (final_odds is None or valid_odds)
++    return False
++
++
+ def _audit_settlement_evidence(ledger: Ledger) -> dict:
+     """Audit structural consistency; this is NOT an economic EV gate."""
+     rows = ledger.conn.execute(
+@@ -225,7 +251,8 @@
+             pe.prediction_id,s.id,p.predicted_at,s.observed_at,
+             s.scheduled_post_time,s.race_id,s.horse_id,
+             p.decimal_odds,s.decimal_odds,s.source,
+-            b.placed_at,be.recorded_at
++            b.placed_at,be.recorded_at,
++            se.finish_position,se.final_win_odds,se.recorded_at
+         FROM bets b
+         LEFT JOIN paper_bet_evidence be ON be.bet_id=b.id
+         LEFT JOIN predictions p ON p.id=be.prediction_id
+@@ -234,7 +261,7 @@
+         LEFT JOIN paper_settlement_evidence se ON se.bet_id=b.id
+         WHERE b.model_version=?
+           AND b.stake_yen > 0
+-          AND b.result IS NOT NULL
++          AND (b.result IS NOT NULL OR se.bet_id IS NOT NULL OR b.payout_yen <> 0)
+         ORDER BY b.id
+         """,
+         (PAPER_MODEL_VERSION,),
+@@ -298,8 +325,9 @@
+         elif (
+             row[0] != row[7]
+             or row[1] != row[8]
+-            or row[2] != row[9]
+-            or int(row[3] or 0) != int(row[10] or 0)
++            or not _settlement_values_match(
++                row[2], row[3], row[9], row[10], row[25], row[26], row[27],
++            )
+             or not str(row[11] or "").strip()
+         ):
+             inconsistent += 1
+diff --git a/tests/test_dot_paper_receipt_values.py b/tests/test_dot_paper_receipt_values.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_dot_paper_receipt_values.py
+@@ -0,0 +1,160 @@
++"""Synthetic local receipt-value integrity; no external race data."""
++from datetime import datetime, timedelta, timezone
++
++import pytest
++
++from horse_racing_predictions.domain import BetDecision, HorsePrediction
++from horse_racing_predictions.ledger import Ledger
++from horse_racing_predictions.residual_paper_evidence import (
++    _audit_settlement_evidence,
++    build_residual_v12_paper_evidence_report,
++)
++from horse_racing_predictions.residual_shadow_paper import PAPER_MODEL_VERSION
++from horse_racing_predictions.snapshots import PreRaceOddsSnapshot
++
++
++def _paper_ledger(*, won=True, path=":memory:"):
++    ledger = Ledger(path)
++    observed = datetime(2026, 1, 1, tzinfo=timezone.utc)
++    post = observed + timedelta(minutes=10)
++    pred = HorsePrediction("R", "H", "S", .4, 4., 0., PAPER_MODEL_VERSION,
++                           observed + timedelta(minutes=1))
++    snapshot = PreRaceOddsSnapshot(
++        "R", "H", "S", 4., observed, post, "synthetic",
++    )
++    prediction_id = ledger.record_paper_prediction(pred, snapshot)
++    decision = BetDecision("R", "H", "S", "WIN", 100, 4., 1.6, .6,
++                           "synthetic", PAPER_MODEL_VERSION)
++    ident = ledger.record_paper_bet(decision, prediction_id, broker="paper",
++                                  broker_reference="unit")
++    ledger.record_paper_settlement(
++        bet_id=ident, race_id="R", horse_id="H", finish_position=1 if won else 2,
++        final_win_odds=4. if won else None, won=won, payout_yen=400 if won else 0,
++        source="synthetic-result",
++    )
++    ledger.conn.execute("UPDATE bets SET placed_at='2026-01-01T00:02:00Z'")
++    ledger.conn.execute("UPDATE paper_bet_evidence SET recorded_at='2026-01-01T00:03:00Z'")
++    ledger.conn.execute("UPDATE paper_settlement_evidence SET recorded_at='2026-01-01T00:15:00Z'")
++    ledger.conn.commit()
++    return ledger
++
++
++@pytest.mark.parametrize("won", [True, False])
++def test_matching_win_and_loss_remain_structurally_valid(won):
++    ledger = _paper_ledger(won=won)
++    try:
++        audit = _audit_settlement_evidence(ledger)
++        assert audit["settled_bets_checked"] == 1
++        assert audit["structurally_consistent"] is True
++        assert audit["official_payout_provenance_verified"] is False
++    finally:
++        ledger.close()
++
++
++@pytest.mark.parametrize("won,mutations", [
++    (True, ("UPDATE paper_settlement_evidence SET finish_position=2",)),
++    (True, ("UPDATE paper_settlement_evidence SET finish_position=1.5",)),
++    (True, ("UPDATE paper_settlement_evidence SET final_win_odds=NULL",)),
++    (True, ("UPDATE paper_settlement_evidence SET final_win_odds=1e999",)),
++    (True, ("UPDATE paper_settlement_evidence SET final_win_odds=1",)),
++    (True, ("UPDATE paper_settlement_evidence SET recorded_at='2026-01-01T00:15:00'",)),
++    (True, ("UPDATE paper_settlement_evidence SET recorded_at='unknown'",)),
++    (True, ("UPDATE bets SET payout_yen=400.9",)),
++    (True, ("UPDATE bets SET payout_yen=400.5", "UPDATE paper_settlement_evidence SET payout_yen=400.5")),
++    (True, ("UPDATE bets SET payout_yen=0", "UPDATE paper_settlement_evidence SET payout_yen=0")),
++    (False, ("UPDATE bets SET payout_yen=NULL",)),
++    (False, ("UPDATE paper_settlement_evidence SET finish_position=1",)),
++    (False, ("UPDATE bets SET result='OTHER'", "UPDATE paper_settlement_evidence SET result='OTHER'")),
++    (False, ("UPDATE bets SET result=NULL",)),
++    (False, ("UPDATE bets SET payout_yen=12", "UPDATE paper_settlement_evidence SET payout_yen=12")),
++])
++def test_corrupt_receipt_values_cannot_pass_via_matching_labels_or_casts(won, mutations):
++    ledger = _paper_ledger(won=won)
++    try:
++        for sql in mutations:
++            ledger.conn.execute(sql)
++        snapshot = ledger.conn.execute("SELECT * FROM paper_settlement_evidence").fetchall()
++        audit = _audit_settlement_evidence(ledger)
++        assert audit["settled_bets_checked"] == 1
++        assert audit["missing_settlement_evidence"] == 0
++        assert audit["inconsistent_settlement_evidence"] == 1
++        assert audit["structurally_consistent"] is False
++        assert ledger.conn.execute("SELECT * FROM paper_settlement_evidence").fetchall() == snapshot
++    finally:
++        ledger.close()
++
++
++@pytest.mark.parametrize("payout,checked", [(0, 0), (100, 1)])
++def test_pending_rows_are_ignored_unless_they_contain_a_payment(payout, checked):
++    ledger = _paper_ledger(won=False)
++    try:
++        ledger.conn.execute("DELETE FROM paper_settlement_evidence")
++        ledger.conn.execute("UPDATE bets SET result=NULL,payout_yen=?", (payout,))
++        audit = _audit_settlement_evidence(ledger)
++        assert audit["settled_bets_checked"] == checked
++        assert audit["missing_settlement_evidence"] == checked
++        assert audit["structurally_consistent"] is False
++    finally:
++        ledger.close()
++
++
++def test_invalid_receipt_blocks_review_even_when_fixed_sample_and_clock_checks_pass(tmp_path):
++    path = tmp_path / "paper.sqlite3"
++    ledger = _paper_ledger(path=path)
++    try:
++        for index in range(2, 501):
++            race = f"R-{index}"
++            ledger.conn.execute(
++                """INSERT INTO predictions SELECT ?,?,horse_id,horse_name,
++                          predicted_win_probability,decimal_odds,confidence,
++                          expected_return_multiple,edge,model_version,predicted_at
++                   FROM predictions WHERE id=1""",
++                (index, race),
++            )
++            ledger.conn.execute(
++                """INSERT INTO pre_race_odds_snapshots SELECT ?,?,horse_id,horse_name,
++                          decimal_odds,observed_at,scheduled_post_time,source,source_reference
++                   FROM pre_race_odds_snapshots WHERE id=1""",
++                (index, race),
++            )
++            ledger.conn.execute(
++                "INSERT INTO paper_prediction_evidence VALUES (?,?,?,'2026-01-01T00:01:00Z')",
++                (index, index, index),
++            )
++            if index <= 200:
++                ledger.conn.execute(
++                    """INSERT INTO bets SELECT ?,?,horse_id,horse_name,bet_type,stake_yen,
++                              decimal_odds,expected_return_multiple,edge,reason,model_version,
++                              placed_at,result,payout_yen
++                       FROM bets WHERE id=1""",
++                    (index, race),
++                )
++                ledger.conn.execute(
++                    """INSERT INTO paper_bet_evidence SELECT ?,?,?,broker,broker_reference,recorded_at
++                       FROM paper_bet_evidence WHERE id=1""",
++                    (index, index, index),
++                )
++                ledger.conn.execute(
++                    """INSERT INTO paper_settlement_evidence
++                       SELECT ?,?,?,horse_id,finish_position,final_win_odds,result,
++                              payout_yen,source,source_reference,recorded_at
++                       FROM paper_settlement_evidence WHERE id=1""",
++                    (index, index, race),
++                )
++        ledger.conn.commit()
++        valid = build_residual_v12_paper_evidence_report(path)
++        assert valid["status"] == "review_ready_statistically_positive_roi"
++        assert valid["prospective_evaluated_races"] == 500 and valid["settled_paper_bets"] == 200
++        assert valid["settlement_evidence_audit"]["paper_record_clock_consistent"] is True
++        ledger.conn.execute("UPDATE paper_settlement_evidence SET finish_position=2 WHERE bet_id=1")
++        ledger.conn.commit()
++        held = build_residual_v12_paper_evidence_report(path)
++        audit = held["settlement_evidence_audit"]
++        assert audit["paper_record_clock_consistent"] is True
++        assert audit["inconsistent_settlement_evidence"] == 1
++        assert held["status"] == "blocked_unverified_settlement_evidence"
++        assert held["statistical_positive_roi_evidence"] is False
++        assert audit["official_payout_provenance_verified"] is False
++        assert held["automatic_live_promotion"] is False
++    finally:
++        ledger.close()
