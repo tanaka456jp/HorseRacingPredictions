@@ -1,0 +1,11 @@
+{
+  "common": 11,
+  "syntheticFiles": 11,
+  "snapshotSchedules": 5,
+  "oldMixed": 3,
+  "newMixed": 0,
+  "allNonConnectionAndOrderingChangesReversedToFixedSource": true,
+  "additionalLockAndLifecycleContracts": 2,
+  "scopeCases": 12,
+  "limits": "JavaScript source-bound model only. No SQLite process, filesystem, Windows or actual observations; eligibility/returns/independent performance evidence is not measured."
+}

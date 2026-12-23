@@ -1,0 +1,11 @@
+function v2(out,base,readSrc,summarySrc,v1,common){let src=out;
+function one(a,b){if(src.split(a).length!==2)throw Error("anchored reverse transform");src=src.replace(a,b)}
+one("def _race_clustered_roi_bootstrap(ledger: Ledger) -> dict:\n    return _bootstrap_from_snapshot_rows(_fetch_bootstrap_rows(ledger))\n\n\ndef _fetch_bootstrap_rows(ledger: Ledger) -> list[tuple]:\n    return ledger.conn.execute(","def _race_clustered_roi_bootstrap(ledger: Ledger) -> dict:\n    rows = ledger.conn.execute(");
+one("\n\ndef _bootstrap_from_snapshot_rows(rows: list[tuple]) -> dict:\n    race_totals:", "\n    race_totals:");
+one("        bootstrap_rows = _fetch_bootstrap_rows(ledger)","        bootstrap = _race_clustered_roi_bootstrap(ledger)");
+one('    # Sampling is CPU work, not a ledger read. Do not pin a live reader during it.\n    bootstrap = _bootstrap_from_snapshot_rows(bootstrap_rows)\n',"");
+if(src!==v1)throw Error("V2 includes non-lock change");let r=common(base,src,readSrc,summarySrc);
+const main=out.slice(out.indexOf("def build_residual_v12_paper_evidence_report")),calc=out.slice(out.indexOf("def _bootstrap_from_snapshot_rows"),out.indexOf("def _settled_risk_diagnostics")),close=main.indexOf("ledger.close()"),stat=main.indexOf("bootstrap = _bootstrap_from_snapshot_rows(");
+if(!(main.indexOf("bootstrap_rows = _fetch_bootstrap_rows(ledger)")<close&&stat>close&&!/sqlite|ledger\.|\.execute\(/.test(calc)))throw Error("computation pins db");
+let cases=[];for(let n of [0,1,19,20,21,500])for(let caller of ["report","private-compatible-wrapper"]){let events=caller==="report"?["BEGIN","read/count","read/summary","read/cluster","read/risk","CLOSE","sample"]:["read/cluster","sample"];if(caller==="report"&&events.indexOf("CLOSE")>events.indexOf("sample"))throw Error("snapshot leak");cases.push({clusters:n,caller,scope:caller==="report"?"sampling no longer pins report reader":"caller owns ledger lifecycle"});}
+return {common:r.contractCount,syntheticFiles:r.caseCount,snapshotSchedules:r.frozenReadSchedules.length,oldMixed:r.modelMixedOld,newMixed:r.modelMixedNew,allNonConnectionAndOrderingChangesReversedToFixedSource:true,additionalLockAndLifecycleContracts:2,scopeCases:cases.length,limits:r.explicit_limits};}

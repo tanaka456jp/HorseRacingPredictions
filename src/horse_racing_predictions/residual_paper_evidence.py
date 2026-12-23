@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import random
+import sqlite3
 
 from .ledger import Ledger
 from .residual_shadow_paper import (
@@ -18,6 +19,30 @@ ROI_BOOTSTRAP_REPLICATES = 5_000
 ROI_BOOTSTRAP_SEED = 20260930
 ROI_CONFIDENCE_LEVEL = 0.95
 RECENT_ROI_WINDOWS = (20, 50, 100)
+
+
+class _ReadOnlyEvidenceSnapshot(Ledger):
+    """Reader facade for an existing file, never the writable ledger initializer.
+
+    Read-only URI mode forbids row and schema writes; BEGIN binds all report
+    queries to the same snapshot after the first read. Do not use immutable=1
+    for a live WAL database. Runtime lock/WAL support is still required.
+    """
+
+    def __init__(self, path: str | Path):
+        target = Path(path).resolve(strict=True)
+        if not target.is_file():
+            raise ValueError("evidence ledger must be an existing regular file")
+        self.path = str(target)
+        # as_uri quotes literal ?, # and % in filenames before appending mode.
+        conn = sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN")
+        except BaseException:
+            conn.close()
+            raise
+        self.conn = conn
 
 
 def _percentile(values: list[float], quantile: float) -> float:
@@ -39,7 +64,11 @@ def _percentile(values: list[float], quantile: float) -> float:
 
 
 def _race_clustered_roi_bootstrap(ledger: Ledger) -> dict:
-    rows = ledger.conn.execute(
+    return _bootstrap_from_snapshot_rows(_fetch_bootstrap_rows(ledger))
+
+
+def _fetch_bootstrap_rows(ledger: Ledger) -> list[tuple]:
+    return ledger.conn.execute(
         """
         SELECT b.race_id,b.stake_yen,COALESCE(b.payout_yen,0)
         FROM bets b
@@ -55,6 +84,8 @@ def _race_clustered_roi_bootstrap(ledger: Ledger) -> dict:
         (PAPER_MODEL_VERSION,),
     ).fetchall()
 
+
+def _bootstrap_from_snapshot_rows(rows: list[tuple]) -> dict:
     race_totals: dict[str, list[int]] = {}
     for race_id, stake_yen, payout_yen in rows:
         key = str(race_id)
@@ -214,7 +245,7 @@ def _settled_risk_diagnostics(ledger: Ledger) -> dict:
 def build_residual_v12_paper_evidence_report(
     ledger_path: str | Path,
 ) -> dict:
-    ledger = Ledger(ledger_path)
+    ledger = _ReadOnlyEvidenceSnapshot(ledger_path)
     try:
         evaluated_races = int(
             ledger.conn.execute(
@@ -229,11 +260,13 @@ def build_residual_v12_paper_evidence_report(
             ).fetchone()[0]
         )
         performance = summarize_residual_v12_paper(ledger)
-        bootstrap = _race_clustered_roi_bootstrap(ledger)
+        bootstrap_rows = _fetch_bootstrap_rows(ledger)
         risk = _settled_risk_diagnostics(ledger)
     finally:
         ledger.close()
 
+    # Sampling is CPU work, not a ledger read. Do not pin a live reader during it.
+    bootstrap = _bootstrap_from_snapshot_rows(bootstrap_rows)
     settled_bets = int(performance["settled_bets"])
     enough_races = evaluated_races >= MIN_PROSPECTIVE_EVALUATED_RACES
     enough_bets = settled_bets >= MIN_SETTLED_PAPER_BETS

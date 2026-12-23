@@ -1,0 +1,92 @@
+{
+  "candidate": {
+    "src/horse_racing_predictions/residual_paper_evidence.py": {
+      "base": "07edc9ec96e0357dcec3c260fc609bcaa7f467da",
+      "candidate": "4456ade40401bc4515e1a2559048c8f56087a838",
+      "hunks": 6
+    },
+    "tests/test_residual_paper_evidence_readonly.py": {
+      "base": null,
+      "candidate": "e9102d068ea71c013fdf3e407a7907b08f1e3b51",
+      "hunks": 1
+    }
+  },
+  "base": "50498862beb99c35f3dd0708e459a3806fb6956b",
+  "patch_blob": "435c7f706b6f8f2802c1568cc0eb321ddd565712",
+  "status": "REVIEWED: read-only report builder implementation and source-backed transaction model only.",
+  "fixedSourceGuards": {
+    "allSourceSelectsUnchanged": true,
+    "bootstrapMathByteIdentical": true,
+    "gateResultBlockUnchanged": true,
+    "thresholdsUnchanged": true,
+    "parentMissingFailure": true,
+    "noWritableClassInit": true,
+    "modeRo": true,
+    "txnQueryOnly": true,
+    "setupClosesFailure": true,
+    "noCommitOrDdl": true,
+    "readTransactionClosesBeforeCPU": true,
+    "allQueriesOneLedger": true,
+    "nonLiveFlags": true,
+    "writableOldConstructorReproduced": true,
+    "noOutputProtectionInCurrentCli": true,
+    "reportNotDataValidation": true
+  },
+  "sqlProjectionOnly": [
+    "bets",
+    "paper_bet_evidence",
+    "predictions",
+    "paper_prediction_evidence"
+  ],
+  "realSchemaTables": [
+    "predictions",
+    "bets",
+    "pre_race_odds_snapshots",
+    "paper_prediction_evidence",
+    "paper_bet_evidence",
+    "paper_settlement_evidence"
+  ],
+  "syntheticSchemaSubsets": {
+    "total": 64,
+    "missingRequiredRejected": 60,
+    "complete": 1,
+    "partialWouldPassIfQueriedColumnsPresent": [
+      [
+        "pre_race_odds_snapshots",
+        "paper_settlement_evidence"
+      ],
+      [
+        "paper_settlement_evidence"
+      ],
+      [
+        "pre_race_odds_snapshots"
+      ]
+    ]
+  },
+  "syntheticSnapshotInterleavings": {
+    "total": 243,
+    "oldReadersObservedMixed": 234,
+    "v2Mixed": 0
+  },
+  "nativePytestFixtures": [
+    "test_missing_ledger_does_not_initialize_an_empty_dataset",
+    "test_report_never_repairs_unknown_or_empty_database",
+    "test_unusable_path_is_not_a_new_database",
+    "test_existing_empty_valid_ledger_stays_valid_and_unchanged",
+    "test_readonly_handle_rejects_writes",
+    "test_wal_snapshot_does_not_mix_two_committed_generations",
+    "test_bootstrap_runs_after_reader_snapshot_is_closed"
+  ],
+  "scope": "Only static and JS model, not actual sqlite3/Python. No live DB, observations, betting, Windows, new Actions/framework changes.",
+  "findings": [
+    "Original Ledger creates its parent, SQLite file and six tables and commits even in the reporting path. New reader does not call that initializer, opens an existing regular file via quoted URI mode=ro and query_only, and closes after the reads.",
+    "No change in snapshot provenance verification or integrity policy. The SQL does not consult the raw odds snapshot table or settlement-evidence table. Existing missing payout or unknown result can be treated as zero/a loss; these source-data deficiencies are not validated by this change.",
+    "Current CLI can truncate its own input via direct, symlink or hardlink output alias; SQLite -wal/-shm/-journal and unrelated existing files are unsafe output targets too. No end-to-end CLI write-safety assertion; do not point at live ledger.",
+    "SQLite WAL/SHM may require preexisting, accessible auxiliary files or allow creating/updating them; mode=ro is not filesystem-wide immutability. immutable=1 is unsafe on live changing data. Actual locks, NTFS and agent environment were not checked."
+  ],
+  "references": [
+    "https://sqlite.org/wal.html#read_only_databases",
+    "https://sqlite.org/lang_transaction.html",
+    "https://sqlite.org/uri.html"
+  ]
+}

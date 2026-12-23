@@ -1,0 +1,68 @@
+{
+  "repo": "tanaka456jp/HorseRacingPredictions",
+  "branch": "dots/nar-relay-evidence-20261219",
+  "baseline": "50498862beb99c35f3dd0708e459a3806fb6956b",
+  "main": "8a5a6a866ff39dae22512583fa303c87c45c4e46",
+  "open_prs": [
+    {
+      "number": 142,
+      "head": "2971a1b2fa2755414fe1113840346e45c27b90a0"
+    },
+    {
+      "number": 141,
+      "head": "6a70d60c36bacf158c9df1e299f99594a5e1d360"
+    }
+  ],
+  "source": {
+    "src/horse_racing_predictions/residual_paper_evidence.py": {
+      "base": "07edc9ec96e0357dcec3c260fc609bcaa7f467da",
+      "candidate": "4456ade40401bc4515e1a2559048c8f56087a838"
+    },
+    "tests/test_residual_paper_evidence_readonly.py": {
+      "base": null,
+      "candidate": "e9102d068ea71c013fdf3e407a7907b08f1e3b51"
+    }
+  },
+  "patch_blob": "435c7f706b6f8f2802c1568cc0eb321ddd565712",
+  "root_cause": "The evidence sufficiency report previously instantiated Ledger(path), a writer that makes directories, opens or creates a database, executes six CREATE TABLE statements, and commits. Missing ledgers / unrelated SQLite files could therefore be silently initialized or modified during a report rather than reported as absent or unsuitable. Independent successive SELECTs also need not represent one committed ledger state.",
+  "scope": "Application-level reader initialization only; all original calculations, thresholds, query SQL, locked research period, paper policy, and separate evidence-collection task remain unchanged. Do not claim the entire CLI cannot write files. The existing explicitly specified --output still writes a separate report. In particular its path-alias protection remains an independent unresolved risk: do not use the CLI with live files until input/output/sidecar alias safety is checked.",
+  "review": "Author source contract checks only; independent review and actual runtimes pending.",
+  "tests": {
+    "sourceContracts": 11,
+    "syntheticFileStates": 11,
+    "snapshotSchedules": 5,
+    "oldMixedSchedules": 3,
+    "newMixedSchedules": 0,
+    "authoredPythonTests": "7 functions; 9 parameterized cases on Windows, 10 on POSIX. Not executed here. Includes rollback-journal writer acquiring BEGIN EXCLUSIVE inside the CPU sampling callback after report connection closure."
+  },
+  "not_run": [
+    "Python and SQLite (including WAL/SHM and actual templates)",
+    "Windows/Runner/Actions",
+    "live ledger and event measurement",
+    "real outcomes, predictons, buying or betting operations"
+  ],
+  "prerequisites": "mode=ro is not immutable=1. A live WAL database can need -wal/-shm files, permissions or locks; cannot guarantee no changes to metadata/sidecars or compatibility with every real ledger. Do not set immutable=1 on a changing database just to get around a lock. A blocked or malformed ledger should yield no new evidence report, not a zero-sample result. Dataset completeness beyond the columns/tables queried is not certified.",
+  "references": [
+    "https://www.sqlite.org/uri.html",
+    "https://www.sqlite.org/wal.html#read_only_databases",
+    "https://www.sqlite.org/lang_transaction.html"
+  ],
+  "githubWrites": 0,
+  "newActions": 0,
+  "newRunnerJobs": 0,
+  "newExternalReadsOfRacingData": 0,
+  "checkpoint": "V2 supersedes V1; V1 could retain the read transaction during 5000 CPU-only trials.",
+  "revisedBehavior": "The report materializes bootstrap input and completes other report reads in the same transaction, closes its snapshot, and only then runs the unchanged CPU-only statistical calculation. The old private helper still accepts a Ledger for compatibility. A slow reader can still hold a lock during SQL queries and linear summary work; no claim of zero lock impact. Source/model checks only.",
+  "v2_model": {
+    "common": 11,
+    "syntheticFiles": 11,
+    "snapshotSchedules": 5,
+    "oldMixed": 3,
+    "newMixed": 0,
+    "allNonConnectionAndOrderingChangesReversedToFixedSource": true,
+    "additionalLockAndLifecycleContracts": 2,
+    "scopeCases": 12,
+    "limits": "JavaScript source-bound model only. No SQLite process, filesystem, Windows or actual observations; eligibility/returns/independent performance evidence is not measured."
+  },
+  "replay": "Reconstruct V2 by applying REPORT_SNAPSHOT_V2.patch to named base; verify both tree blob hashes. Existing dedicated branch and former race-context and live research were not updated."
+}
